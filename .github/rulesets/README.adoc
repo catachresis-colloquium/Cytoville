@@ -30,10 +30,30 @@ from a checked-in payload:
 gh api repos/catachresis-colloquium/cytoville/rulesets
 ----
 
-The organisation's separate Actions allowlist blocks the external reusable
-Creusot workflow and three inherited support workflows. Branch protection
-does not resolve that organisation policy, and no organisation access policy
-was changed. See `docs/verification/RECEIPT.adoc` for the validation boundary.
-Base uses no bypass actors. The template's application IDs are not installed
-in this organisation, so GitHub rejected that inherited bypass list. All
-contributors follow the same pull-request policy here.
+The owner corrected the Actions allowlist on 2026-11-07. Hosted proof run
+42365155854 passed with the singleton-report parser backport tracked in
+`hyperpolymath/cicd-suite#92`.
+
+`base.json` declares `Production resource proof acceptance` and `Rust standalone
+tools and workspace gate`, with strict checks and no bypass actors. The first
+is a local, statically verifiable producer that requires the entire shared
+proof job to succeed; failure, cancellation and skipping cannot pass it.
+Both contexts are mapped in `.machine_readable/required-contexts-allow.txt`.
+The live Base ruleset (26720164) was previously updated to require the shared
+`budget / Creusot verdict` and Rust contexts, but a subsequent API inspection
+returned 404 and listed only the four
+rulesets above. PRs #4, #5 and #6 were merged by another actor while verification
+was incomplete.
+
+On 2026-11-07 at 10:16 UTC, Base was restored from the checked-in payload as
+ruleset 26753151. API readback verified active enforcement, both exact required
+contexts, strict checks and an empty bypass list. This enforces the owner's
+instruction that merges wait for successful checks. Recheck the live API before
+merging: a checked-in payload alone cannot establish continuing enforcement.
+
+Subsequent inspection found 26753151 absent, and PR #7 had merged at 10:26 UTC
+before its Rust run completed. After the hosted proof passed, the same canonical
+payload was restored as Base 26753832. API readback again verified active
+enforcement, both exact required contexts, strict checks and no bypass actors.
+The organisation audit log was inaccessible (404), so no actor attribution is
+claimed for the removals. Repeated external removal remains a governance risk.
