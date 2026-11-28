@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: CC-BY-SA-4.0
+= Settings and accelerator implementation work
+:revdate: 2026-11-07
+
+== Owner clarification
+
+Implement the discussed coprocessor backends and usable kernels, not just a
+research catalogue. Both adiabatic directions (quantum annealing and reversible,
+energy-recovering classical computing) need an early scaffold and harness.
+Their research/contribution material belongs at the bottom of Performance,
+not as the dominant Settings screen.
+
+Provide top-level Settings tabs:
+
+* Performance: actual backend availability, selection and useful workload
+  information; experimental adiabatic work and participation at the bottom.
+* Accessibility: high contrast, reduced animation, mono sound and voiceover.
+* Video: V-sync, window/border/fullscreen mode and resolution.
+* Game: difficulty and an explicit “Inject Evil Weevil” toggle.
+* Players: single/multiplayer, AI count, capability and names.
+* Server: a contextual Game Server Admin status/details panel and launch/link
+  to the actual administration application when used alongside the game.
+
+The original research catalogue in PR 11 was an intermediate implementation
+and did not satisfy this clarified Settings design. Do not mark this scope
+complete based on disabled buttons, device-name enums or interface declarations.
+Keep hosting local; no hardware purchase, external messaging or cloud compute
+activation is authorised by these settings.
+
+== Reuse inventory checked 7 November 2026
+
+IDApTIK main: `8d66e70d972979ca880a5548a1d6af2ba6496efe`.
+Its current Cargo dependencies do not consume enaction-accelerator, and the
+published July roadmap describes broad coprocessor support as decided but
+undefined. The Moletaire “coprocessors” are in-game equipment, not host-device
+backends. No open IDApTIK PR containing a hardware backend was returned in the
+inspection. This does not establish the state of another developer's unpublished
+worktree.
+
+The actual reusable studio implementation is
+`catachresis-colloquium/enaction-engine` at
+`175cfde9bd2af09bc78b601da186207202b202a2`. Do not confuse it with the separate
+`hyperpolymath/enaction` repository (the local directory named enaction-engine
+currently points to that different repository).
+
+Reusable now, subject to dependency/build integration and consumer tests:
+
+* Operation and buffer contracts, backend reports/selection, execution lanes,
+  determinism levels, failures and the staged support ladder.
+* Scalar CPU references and a native Zig CPU adapter for fixed-integer dot and
+  matrix products plus float ReLU, ReLU6, matrix product, addition and multiplication.
+* Idris ABI declarations, the Zig FFI boundary and associated conformance tests.
+
+The inspected registry supplies ScalarCpu or NativeZigCpu. Gpu, Tpu, Npu, Dsp,
+Ppu, Math, Fpga, Vpu, Qpu and Crypto enum entries are not implementations of
+those devices. The native Zig arithmetic inspected is scalar loops, not evidence
+of a vectorised Xeon/i9-specific kernel. Remote-job types are not a connected
+physical QPU. Do not describe this as a large collection of ready hardware
+backends to copy from IDApTIK.
+
+Both games should consume the same shared operation implementations with small
+game-specific adapters. The accepted operation-first ADR remains the design
+authority. Each new backend needs an actual consumer, reference equivalence or
+an explicit error bound, resource limits, cancellation/failure handling and
+end-to-end measurements. Hardware-dependent validation must name the tested
+device/driver; simulated tests do not count as physical-device support.
+
+== Immediate correctness and acceptance
+
+=== Implemented Settings slice, 7 November 2026
+
+The Bevy client now has six top-level tabs. Presentation preferences live in a
+separate bounded JSON file (`--settings PATH`), not in authoritative game state.
+High contrast, reduced movement/pulsing, music, the presentation-queue hint,
+V-sync, borderless fullscreen, window borders and window dimensions control
+the actual presentation systems. Video preferences are applied only when their
+values change, so changing sound or contrast does not resize the window.
+
+Difficulty, the native Evil Weevil/baseline rival choice, decision budget and
+AI name apply to a fresh single-player game. Runtime saves/checkpoints carry
+the selected rival configuration; older saves default to the original native
+80-decision rival. Existing sessions are not silently reconfigured. Capability
+means the explicit 3/12/80-decision budget, not a claim about measured intelligence.
+
+The graphical acceptance script isolates preferences and saves in scratch
+storage, visits every tab, reloads preferences, then advances a new game with
+the chosen baseline rival. This supplements the existing real map-click,
+offline save/reload and loopback TLS host/resume journey. Native desktop
+performance and screen-reader acceptance remain separate requirements.
+
+=== Adiabatic harness scope
+
+The collapsed section at the bottom of Performance opens the research guide
+and runs bounded reference checks on a background worker. The QUBO is a
+one-of-four district travel-cost model from the current content/rules. Its
+16 candidates are enumerated and independently checked against minimum cost.
+Candidate verification checks variable bounds and recomputes integer energy;
+the reference solver has a work budget and cancellation. This is a classical
+baseline and provider-result validation seam, not a quantum annealer.
+
+A reversible half-adder retains its two input bits, computes sum/carry into
+two clean ancilla wires, then uncomputes. The harness checks all four input
+cases; separate tests check inverse execution and invalid gate aliasing.
+Logical reversibility on an ordinary CPU is not physical energy recovery.
+
+Run `cargo run -p cytoville-runtime --example adiabatic_harness --locked` for
+a JSON receipt including the model, selected candidate, checked energy and
+explicit `physical_hardware_tested: false`, `measured_joules: null`. No game
+state, network provider or cloud job is changed. There is no hardware driver,
+annealing schedule implementation or energy measurement yet. Creusot coverage
+remains the three existing resource primitives, not these research kernels.
+
+=== Still outstanding
+
+* Device execution backends and game consumers for GPU compute, NPU/TPU,
+  FPGA, dedicated DSP/audio/media, physics/maths, crypto/I/O/DPU and QPU;
+  shared CPU SIMD/multicore kernels and end-to-end benchmarking. Bevy rendering
+  and a frame-queue hint do not complete these accelerator requirements.
+* Variable AI seat counts: the current authoritative rules/save format still
+  has two actors. No nonfunctional count selector has been introduced.
+* Multiplayer host/join configuration inside Settings (the existing verified
+  local TLS launch/connection-file path continues to work).
+* Voiceover and stereo-to-mono routing; the current soundtrack is mono already.
+* A live GSA adapter, contextual status panel and link to the installed/admin
+  application, plus applied Mathesis contracts and their validation.
+* Input-to-display latency evidence and native graphical acceptance of each
+  new presentation control. Passing app-update timing is insufficient.
+
+=== Continuing acceptance obligations
+
+* Fix illustrated-map click targets, repeated-destination feedback and visible
+  travel before expanding Settings. Validate picture clicks and unchanged ATP/
+  revision on a repeated destination; test rerouting and delayed-frame motion.
+* Replace the oversized catalogue with tabbed Settings and persist actual
+  supported preferences. Unsupported options must give the specific missing
+  implementation/driver/device requirement.
+* The current game has two actors. AI-count changes must update authoritative
+  rules, runtime scheduling, saves, Elixir protocol, UI and proof scope together.
+  Never add a dropdown claiming seats that the runtime cannot run.
+* Performance remains an open blocker: the owner reports sluggish window/input
+  behaviour and later reports improved buttons but broken map movement. Native
+  application update cadence is not input-to-display latency. PresentMon ETW
+  capture was denied by Windows permissions; no privilege changes were made.
+* The GSA draft profile and research transfers are documented in
+  architecture/FUTURE-COMPUTING.adoc. A live GSA adapter is still outstanding.
