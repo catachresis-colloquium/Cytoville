@@ -1,0 +1,165 @@
+= Native presentation performance
+// SPDX-License-Identifier: CC-BY-SA-4.0
+
+== Measurement boundary
+
+The native client accepts `--profile /absolute/path/timings.json` and writes a
+bounded receipt on normal exit. It collects at most 6,000 samples per metric.
+`screen_rebuild_cpu_ms` measures CPU construction of the UI command tree; it
+does not include deferred ECS application, layout, GPU execution or display
+latency. `frame_interval_ms` measures successive application updates after
+120 warm-up frames. `command_and_autosave_ms` measures local dispatch/save or
+network submission, not a remote server's response time.
+The median averages the two middle values for even sample counts. The p95
+uses nearest rank (`ceil(0.95 * count)`, one-based). A collection failure
+refuses the receipt rather than terminating gameplay or reporting partial data.
+
+No timing is collected without the opt-in flag. Receipts contain numerical
+summaries only, with no game state, invitation keys or connection tickets.
+
+== Reproduce
+
+`just run` uses the release profile for normal play, matching `just build`.
+Debug builds remain available through an explicit `cargo run` for development.
+
+In a private X11 display (or `xvfb-run`), set `CYTOVILLE_PROFILE_OUTPUT` and run
+`bash scripts/cytoville-profile.sh`. The default builds the release client.
+`CYTOVILLE_PROFILE_BINARY` may select an existing build; record its profile.
+The sample opens an offline seed-7 game and issues 20 real F5 inputs before
+exiting normally. It does not start a multiplayer listener.
+
+For a native Windows build, launch the executable with `--play --profile
+timings.json --smoke-seconds 35`. A passive run measures frame intervals only;
+it must not be presented as equivalent to the 20-input redraw sample.
+
+== Initial local comparison, 2026-11-07
+
+Same 1440x960 isolated X11 display, Linux debug build, llvmpipe software Vulkan,
+seed 7, 20 save inputs. Each run recorded 21 screen constructions. These are
+single-run observations, not a controlled multi-run hardware benchmark.
+
+[cols="3,1,1,1",options="header"]
+|===
+|Build |Median screen construction (ms) |Upper-middle frame interval (ms) |p95 frame interval (ms)
+|Before portrait caching |18.365 |38.937 |65.982
+|Portrait cache only |0.143 |31.646 |38.085
+|Cache plus illustrated city |0.195 |33.329 |42.899
+|===
+
+These initial receipts predate the even-sample median correction: their frame
+column records the upper middle order statistic, not the average of the two
+middle values. The screen-construction samples have odd counts. Historical
+receipts are retained as observed, not silently relabelled or recalculated
+without their raw samples.
+
+The illustrated city's cold first construction took 173.978 ms in this debug
+sample; subsequent redraws reused its image. That version retained at most two
+current cell appearances and one city image. The selection-preview update adds
+one bounded cache slot for the selected specimen. It invalidates cell images when
+specimen, phase, expressed organelles, membrane, accent or pattern changes;
+travel, resource values and names do not rerasterize them. City content changes
+invalidate the cached map. Animation changes transforms, not layout dimensions.
+
+Release measurements on a hardware adapter, repeated-run variance, end-to-end
+input latency and turn/network profiling remain separate acceptance work.
+
+== Windows latency investigation, 2026-11-07
+
+The owner reports slow clicks, cursor/window movement, startup and shutdown.
+Update cadence alone did not capture this experience. A native Vulkan run on
+the RTX 4070 Laptop GPU recorded 8,666 ms from profiler initialisation to the
+first app update, with 16.681 ms median and 22.927 ms p95 subsequent update
+intervals. It included user interaction and was not a controlled benchmark.
+These observations do not establish the cause or show that responsiveness is
+fixed. A previous DX12 catalogue run also rendered correctly, but is not an
+equivalent workload comparison and does not justify changing the default.
+
+`startup_to_first_update_ms` excludes process loading before profiler startup
+and does not mean first visible frame. `exit_request_to_app_return_ms` is
+recorded only when an AppExit message was observed; it excludes teardown after
+App::run returns. Pending checkpoint work after that point is measured
+separately as `local_shutdown_drain_ms`; it cannot inflate the app-return
+metric. An absent metric means no observation, not zero latency.
+
+For isolated diagnostics, `--low-latency-probe` requests at most one queued
+frame (an API hint), and `--no-audio-probe` omits audio plugin registration.
+Neither changes the default or claims a demonstrated fix. Set WGPU_BACKEND
+to `vulkan` or `dx12` for process-local renderer comparisons. Record workload,
+window size, driver, other system load and the chosen switches.
+
+Official PresentMon 2.6.0 was checksum-verified but refused ETW capture with
+access denied. Windows requires an elevated trace process or membership of
+Performance Log Users. No privileges or group membership were changed.
+Click-to-photon and presentation-queue measurements remain outstanding.
+
+The later native Settings preview, observed on RTX 4070/Vulkan, recorded 72
+command/autosave samples: median 4.523 ms, p95 14.029 ms, maximum 377.376 ms.
+The bounded 6,000-sample app-update series had median 16.678 ms, p95 19.938 ms
+and maximum 148.757 ms. Startup-to-first-update was 4,563.777 ms. This was an
+interactive user session, not a controlled before/after performance comparison.
+The command maximum is evidence of an occasional stall, not proof that saving,
+simulation, the GPU or a specific device caused it.
+
+Opt-in profiles now split `local_dispatch_ms`, `save_serialize_ms`,
+`save_write_ms` and `save_replace_ms`, retaining `command_and_autosave_ms`.
+Measure these on the same repeatable journey before choosing asynchronous
+persistence, clone reduction, a cache or a numeric accelerator. Do not weaken
+save ordering or acknowledge server commands before their durability contract
+is met merely to improve a timing number.
+
+== Offline transaction isolation, 2026-11-16
+
+`cargo run -p cytoville-runtime --example command_profile --release --locked --
+/absolute/new/scratch-directory` repeats three fixed seeds through up to 24
+cycles, resolves the first legal event choice and writes/reads back every
+accepted command. The directory must not exist; the example never opens a
+user save. Stdout contains numerical samples and workload metadata. This is a
+headless workload, not an input-to-display benchmark.
+
+One Windows/MSVC release run against the pre-worker command path recorded:
+
+[cols="2,1,1,1,1",options="header"]
+|===
+|Rival / metric |Samples |Median ms |p95 ms |Maximum ms
+|Baseline command plus save |114 |5.628 |8.191 |47.091
+|Native rival command plus save |111 |12.252 |40.244 |61.895
+|Native rival dispatch |111 |2.092 |11.245 |23.520
+|Native rival serialisation |111 |0.469 |4.105 |10.866
+|Native rival file write |111 |2.453 |12.854 |39.919
+|Native rival file replacement |111 |5.427 |15.671 |31.008
+|===
+
+These are sequential batches under other system load, not a controlled
+comparison of rival algorithms. Free physical RAM was below 1 GiB before the
+sample; no unrelated processes were stopped. Component maxima occur on
+different commands and must not be added. This sample does not reproduce or
+explain every earlier 377 ms stall, but does show file operations occupying
+time that the old client spent on the UI thread.
+
+The offline client now submits one command/save transaction to a worker.
+Only cloning the acknowledged snapshot and starting the worker remain on the
+UI thread (`local_submit_ms`). Dispatch, serialisation, write and replacement
+retain their individual timings on the worker. `local_completion_wait_ms`
+includes worker execution and the delay until completion is consumed; it is
+not UI-thread CPU time or display latency. For offline work,
+`command_and_autosave_ms` now measures worker execution, including manual saves.
+Its meaning on the multiplayer path remains command submission only.
+
+The UI publishes the new runtime after write/rename succeeds. While pending,
+further game mutations, save/load and new-game requests are refused with visible
+feedback; presentation/settings/animation updates continue. Failed writes keep
+the last acknowledged runtime. This deliberately prevents playing forward on
+an unsaved state. Normal shutdown drains the one pending request before exit;
+a shutdown failure is reported on stderr with failure exit status.
+
+The checkpoint format is unchanged. The worker writes a uniquely created,
+private staging file beside the destination, then replaces the checkpoint via
+`tempfile` 3.27.0. Settings and game saves with the same filename stem no longer
+share a staging path; a regression interleaves the real settings writer between
+checkpoint staging and replacement. Failed/abandoned stages are cleaned up.
+There is no fsync/power-loss claim, no guarantee on forced process termination,
+and no cross-process save lock. Reserved `.tmp` save names are refused without
+regard to ASCII case, including Windows aliases. A cold/large snapshot clone,
+UI rebuild, startup and presentation queues remain separate possible stalls.
+The stalled-worker regression exercises continued animation and state isolation;
+it does not establish improved click-to-photon latency on the user's desktop.

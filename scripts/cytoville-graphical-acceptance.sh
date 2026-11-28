@@ -2,12 +2,21 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Real X11 input against Bevy, with save/checkpoint assertions. Run in Xvfb.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "${CYTOVILLE_ACCEPTANCE_ROOT:-$(dirname "$0")/..}"
 : "${DISPLAY:?Run under xvfb-run with a 1440x960 screen}"
 unset WAYLAND_DISPLAY
 out="${CYTOVILLE_ACCEPTANCE_OUTPUT:?Set a directory for screenshots and receipt}"
 mkdir -p "$out"
 out="$(realpath "$out")"
+coverage_mode=${CYTOVILLE_ACCEPTANCE_COVERAGE:-0}
+[[ $coverage_mode == 0 || $coverage_mode == 1 ]] || exit 2
+smoke_seconds=600
+if [[ $coverage_mode == 1 ]]; then
+  : "${LLVM_PROFILE_FILE:?Coverage requires LLVM instrumentation}"
+  # The existing application timer exits through AppExit and flushes LLVM data.
+  # SIGTERM cleanup must never masquerade as a measured graphical journey.
+  smoke_seconds=90
+fi
 cargo build -p cytoville-bevy -p cytoville-runtime --locked
 target="$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)"
 scratch="$(mktemp -d)"
@@ -31,7 +40,7 @@ wait_for() {
   return 1
 }
 launch() {
-  "$target/debug/cytoville-bevy" --seed 7 --smoke-seconds 600 "$@" > "$scratch/game.log" 2>&1 &
+  "$target/debug/cytoville-bevy" --seed 7 --smoke-seconds "$smoke_seconds" --settings "$scratch/preferences.json" "$@" > "$scratch/game.log" 2>&1 &
   game_pid=$!
   if ! wait_for 'Bevy window' xdotool search --pid "$game_pid" --name '^CYTOVILLE'; then
     # Startup stderr has no private ticket/checkpoint contents. Surface it so
@@ -43,7 +52,34 @@ launch() {
   xdotool windowfocus --sync "$window"
   sleep 2
 }
-stop_game() { kill "$game_pid"; wait "$game_pid" || true; game_pid=""; }
+stop_game() {
+  if [[ $coverage_mode == 1 ]]; then
+    # Bound the wait independently of the application's own timer.
+    for _ in $(seq 1 120); do
+      kill -0 "$game_pid" 2>/dev/null || break
+      sleep 1
+    done
+    if kill -0 "$game_pid" 2>/dev/null; then
+      echo 'FAIL: instrumented game did not exit normally' >&2
+      return 1
+    fi
+    wait "$game_pid" # A crash or nonzero exit fails acceptance.
+    local pattern=${LLVM_PROFILE_FILE//%p/$game_pid} profile found=0
+    [[ $LLVM_PROFILE_FILE == *%p* ]] || { echo 'FAIL: profile lacks process identity' >&2; return 1; }
+    # show-env uses nextest-style merge pools, e.g. %2m, as well as plain %m.
+    while [[ $pattern =~ %[0-9]*m ]]; do
+      pattern=${pattern//${BASH_REMATCH[0]}/*}
+    done
+    while IFS= read -r profile; do
+      if [[ -s $profile ]]; then found=1; fi
+    done < <(compgen -G "$pattern" || true)
+    [[ $found == 1 ]] || { echo 'FAIL: game exited without coverage profile' >&2; return 1; }
+    printf '%s\n' "PASS: game $game_pid exited normally and emitted LLVM coverage" >> "$out/profiles.txt"
+  else
+    kill "$game_pid"; wait "$game_pid" || true
+  fi
+  game_pid=""
+}
 click() { xdotool mousemove --sync --window "$window" "$1" "$2"; xdotool mousedown 1; sleep .2; xdotool mouseup 1; sleep .5; }
 key() { xdotool windowfocus --sync "$window"; xdotool key --clearmodifiers --delay 150 "$@"; sleep .5; }
 shot() {
@@ -53,6 +89,18 @@ shot() {
     import -window "$window" "$out/$1.png"
   fi
 }
+game_is_visible() {
+  # Wait for an actual rendered gameplay frame, not just a queued Begin input.
+  # This point is inside the offline Save button; the menu has only background
+  # here. The fixed 1440x960 journey already depends on these control positions.
+  local visible
+  if [[ -n "${CYTOVILLE_XWD_FRAMEBUFFER:-}" ]]; then
+    visible=$(magick-im7.q16 "xwd:$CYTOVILLE_XWD_FRAMEBUFFER" -format '%[fx:p{1330,32}.g>0.15]' info:)
+  else
+    visible=$(import -window "$window" -format '%[fx:p{1330,32}.g>0.15]' info:)
+  fi
+  [[ "$visible" == 1 ]]
+}
 save="$scratch/offline.json"
 state() { jq -e "$1" "$save"; }
 launch --save "$save"
@@ -60,6 +108,7 @@ shot 01-menu
 click 448 183 # Amoeba
 click 63 490 # Gentle
 click 95 551 # Begin
+wait_for 'first gameplay frame rendered' game_is_visible
 shot 02-begin
 click 866 290 # Pattern
 wait_for 'selected specimen, difficulty and customisation' state '.game.actors[0].specimen == "amoeba" and .game.actors[0].atp == 102 and .game.looks[0].pattern == "spots"'
@@ -68,9 +117,12 @@ xdotool type --clearmodifiers --delay 80 Acceptance
 key Return
 wait_for 'rename committed through keyboard' state '.game.actors[0].name == "AmoebaAcceptance"'
 shot 03-customisation
-click 140 348 # University
+click 135 285 # University illustration, not its name card.
 wait_for 'travel cost' state '.game.actors[0].atp == 90'
 before="$(jq -c .game "$save")"
+click 135 285 # Already here: feedback without another command or cost.
+[[ "$(jq -c .game "$save")" == "$before" ]] || { echo 'FAIL: repeated destination changed game state'; exit 1; }
+shot 03b-map-picture
 click 1085 294 # Locked tier two
 [[ "$(jq -c .game "$save")" == "$before" ]] || { echo 'FAIL: disabled course changed game state'; exit 1; }
 click 1085 232 # Basal metabolism
@@ -107,7 +159,12 @@ export CYTOVILLE_CHECKPOINT_DIR="$scratch/checkpoints"
 export CYTOVILLE_TLS_CERT="$scratch/cert.pem" CYTOVILLE_TLS_KEY="$scratch/key.pem" CYTOVILLE_CA_CERT="$scratch/cert.pem"
 (cd server && exec mix run --no-halt) > "$scratch/server.log" 2>&1 &
 server_pid=$!
-wait_for 'Elixir TLS listener' test -s "$scratch/port"
+if ! wait_for 'Elixir TLS listener' test -s "$scratch/port"; then
+  # No client has connected yet: surface startup diagnostics, not private
+  # tickets/checkpoints, before the cleanup trap removes the scratch directory.
+  tail -60 "$scratch/server.log" >&2
+  exit 1
+fi
 launch --server "tls://localhost:$(cat "$scratch/port")" --host --native-rival \
   --session graphical-acceptance --connection-file "$scratch/ticket.json"
 checkpoint="$scratch/checkpoints/$(printf graphical-acceptance | sha256sum | cut -d' ' -f1).json"
@@ -125,5 +182,78 @@ click 1100 274 # Resolve the resumed Euglena encounter.
 wait_for 'resumed graphical client can still command the host' jq -e \
   ".data.runtime.game.revision > $revision" "$checkpoint"
 stop_game
-printf '%s\n' 'PASS: real Bevy input, offline save/reload, native rival, loopback TLS command and resume.' \
-  'Scope: 1440x960 X11; not a frame-rate, art-quality or accessibility certification.' | tee "$out/receipt.txt"
+launch --play --technology-settings --save "$scratch/technology.json"
+key space # Settings must not advance the authoritative game.
+key Up # Switch from quantum annealing to reversible computing.
+key Return # Open the contribution explanation without opening an external URL.
+key h # Bounded reference work runs separately from the UI and cannot mutate the game.
+shot 09-future-computing
+key Right # Accessibility; changing presentation must not change the game.
+key Return # High contrast.
+key Down
+key Return # Reduced motion.
+shot 10-accessibility
+key Right # Video.
+key Return # V-sync off.
+shot 11-video
+key Right # Game.
+key Return # Next game uses the baseline rival.
+shot 12-game-options
+key Right # Players.
+key Return # AI capability: thorough -> casual.
+key Down
+key Return # Edit name.
+key BackSpace BackSpace BackSpace BackSpace BackSpace
+xdotool type --clearmodifiers --delay 80 Ada
+key Return
+shot 13-players
+wait_for 'preferences saved from real settings input' jq -e \
+  '.high_contrast and .reduced_motion and (.vsync | not) and (.rival.inject_weevil | not) and .rival.capability == 0 and .rival.name == "Ada"' "$scratch/preferences.json"
+key Right
+shot 14-server
+key Escape
+key F5
+wait_for 'settings keyboard input preserves the game turn' jq -e '.game.turn == 1' "$scratch/technology.json"
+stop_game
+launch --play --save "$scratch/configured.json"
+key space
+key F5
+wait_for 'new game applies persisted rival settings' jq -e \
+  '.game.turn == 2 and .game.actors[1].name == "Ada" and .ai_tick == 0 and (.rival_settings.inject_weevil | not) and .rival_settings.capability == 0 and any(.trace.tropes[]; .kind == "baseline-intent")' "$scratch/configured.json"
+shot 15-configured-game
+# Retain compact-window evidence separately from the fixed-coordinate journey.
+# Page navigation changes presentation only; it must not advance the runtime.
+before="$(jq -c . "$scratch/configured.json")"
+xdotool windowsize --sync "$window" 1280 720
+sleep 2
+shot 16-compact-game
+key Next
+shot 17-compact-checklist
+key Prior
+key Escape
+shot 18-compact-selection
+key Next
+shot 19-compact-objectives
+# Changing a next-game choice must retain the selection screen's scroll offset.
+# The second scenario is visible here after Page Down in the 720p window.
+click 250 220
+shot 20-compact-scrolled-selection-change
+# The unchanged specimen heading at the top must remain at the same offset.
+# Compare only that static strip, excluding changed scenario text and hover.
+image_tool=convert
+[[ -z "${CYTOVILLE_XWD_FRAMEBUFFER:-}" ]] || image_tool=magick-im7.q16
+strip_before=$("$image_tool" "$out/19-compact-objectives.png" -crop 700x120+20+0 +repage -format '%#' info:)
+strip_after=$("$image_tool" "$out/20-compact-scrolled-selection-change.png" -crop 700x120+20+0 +repage -format '%#' info:)
+[[ -n "$strip_before" && "$strip_before" == "$strip_after" ]] || { echo 'FAIL: scenario change moved the scrolled selection viewport'; exit 1; }
+# A missed click also leaves the viewport unchanged. Require the selection
+# markers to change, excluding the pointer and the hovered button's border.
+marker_before=$("$image_tool" "$out/19-compact-objectives.png" -crop 20x100+32+160 +repage -format '%#' info:)
+marker_after=$("$image_tool" "$out/20-compact-scrolled-selection-change.png" -crop 20x100+32+160 +repage -format '%#' info:)
+[[ -n "$marker_before" && -n "$marker_after" && "$marker_before" != "$marker_after" ]] || { echo 'FAIL: scenario selection marker did not change'; exit 1; }
+mv "$scratch/configured.json" "$scratch/configured-before-layout.json"
+key F5
+wait_for 'viewport navigation state saved from memory' test -s "$scratch/configured.json"
+[[ "$(jq -c . "$scratch/configured.json")" == "$before" ]] || { echo 'FAIL: viewport navigation changed saved game'; exit 1; }
+stop_game
+printf '%s\n' 'PASS: real Bevy input, offline save/reload, native rival, loopback TLS command and resume; all settings tabs, presentation persistence and configured baseline rival.' \
+  'Scope: 1440x960 X11 journey plus 1280x720 layout screenshots; not a frame-rate, art-quality or accessibility certification.' | tee "$out/receipt.txt"
