@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 name: Production resource proofs
 on:
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
   pull_request:
@@ -12,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   budget:
-    uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/creusot-gate.yml@6a35e510a41037adfd422b7f449c3503c5e26a98
+    uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/creusot-gate.yml@d415d8b92d7a2edeab64f0d816ff9ad12cad4392
     with:
       working_directory: crates/cytoville-budget
       creusot_version: "0.14.0"
