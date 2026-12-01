@@ -429,9 +429,21 @@ impl RoadNetwork {
     }
 }
 
+/// `#rrggbb`, or `#rgb` as CSS reads it (`#abc` is `#aabbcc`); anything else is the default
+/// colour, never a shifted or truncated value.
 fn pigment(hex: &str) -> Rgba {
-    let value = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0x73d5b4);
-    [(value >> 16) as u8, (value >> 8) as u8, value as u8, 255]
+    const DEFAULT: Rgba = [0x73, 0xd5, 0xb4, 255];
+    let digits: Option<Vec<u8>> = hex
+        .strip_prefix('#')
+        .unwrap_or(hex)
+        .chars()
+        .map(|c| c.to_digit(16).map(|d| d as u8))
+        .collect();
+    match digits.as_deref() {
+        Some(&[r1, r0, g1, g0, b1, b0]) => [r1 * 16 + r0, g1 * 16 + g0, b1 * 16 + b0, 255],
+        Some(&[r, g, b]) => [r * 17, g * 17, b * 17, 255],
+        _ => DEFAULT,
+    }
 }
 
 struct Canvas(Vec<u8>);
@@ -1287,5 +1299,35 @@ mod tests {
         );
         let path = network.route(Vec2::new(0., 5.), "s").unwrap();
         assert_eq!(path[1], Vec2::new(3., 8.), "{path:?}");
+    }
+
+    /// Colour codes: `#rrggbb` as written, `#rgb` as CSS reads it (`#abc` is `#aabbcc`), and
+    /// anything else the default colour, never a shifted or truncated value.
+    #[test]
+    fn colour_codes_are_read_as_written_or_not_at_all() {
+        let default = pigment("not a colour");
+        assert_eq!(default, [0x73, 0xd5, 0xb4, 255]);
+        assert_eq!(pigment("#73d5b4"), [0x73, 0xd5, 0xb4, 255]);
+        assert_eq!(pigment("#1A2b3C"), [0x1a, 0x2b, 0x3c, 255]);
+        assert_eq!(pigment("#abc"), [0xaa, 0xbb, 0xcc, 255]);
+        for odd in ["#12345678", "#1234567", "#12345", "#+12345", "#", "", "#ab", "##abcdef", "#abcdeg"] {
+            assert_eq!(pigment(odd), default, "{odd:?}");
+        }
+    }
+
+    /// The whole map draw (water, roads, district markers) with the built-in content and the
+    /// code-drawn art: a full-size picture, not one flat colour, and cached until something changes.
+    #[test]
+    fn the_map_draws_with_the_code_drawn_art() {
+        let content = Content::builtin();
+        let mut images = Assets::<Image>::default();
+        let mut artwork = Artwork::default();
+        let handle = artwork.get(&content, &mut images);
+        let data = images.get(&handle).and_then(|i| i.data.clone()).expect("map image");
+        assert_eq!(data.len(), W * H * 4);
+        let (pixels, _) = data.as_chunks::<4>();
+        assert!(pixels.iter().any(|p| *p != pixels[0]), "the map is one flat colour");
+        assert!(pixels.iter().all(|p| p[3] == 255), "the map has holes");
+        assert_eq!(artwork.get(&content, &mut images), handle, "an unchanged map is drawn again");
     }
 }

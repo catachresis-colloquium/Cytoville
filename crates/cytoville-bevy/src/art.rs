@@ -610,6 +610,10 @@ impl Library {
 
 /// `layout.json` when it is small enough, parses, and passes [`Layout::check`].
 fn read_layout(path: &Path) -> Option<Layout> {
+    // A regular file only: opening a FIFO waits for a writer (the game would hang).
+    if !fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
     let mut text = String::new();
     fs::File::open(path).ok()?.take(MAX_LAYOUT_BYTES + 1).read_to_string(&mut text).ok()?;
     if text.len() as u64 > MAX_LAYOUT_BYTES {
@@ -683,8 +687,6 @@ pub const MANIFEST: &str = "pack.json";
 pub struct Manifest {
     /// Shown in the game ("Papercut"). Empty: the folder name.
     pub name: String,
-    pub look: String,
-    pub version: String,
 }
 
 /// A manifest larger than this is not a manifest.
@@ -693,10 +695,17 @@ const MAX_MANIFEST_BYTES: u64 = 64 << 10;
 /// The manifest of the pack in `dir`, if it has a readable one.
 pub fn manifest(dir: &Path) -> Option<Manifest> {
     let path = dir.join(MANIFEST);
-    if fs::metadata(&path).ok()?.len() > MAX_MANIFEST_BYTES {
+    // A regular file only: opening a FIFO waits for a writer, and a device never ends.
+    let meta = fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
         return None;
     }
-    serde_json::from_slice(&fs::read(path).ok()?).ok()
+    let mut bytes = Vec::new();
+    fs::File::open(path).ok()?.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// One art set the player can switch to.
@@ -716,7 +725,7 @@ impl Pack {
         Self { id: OFF.into(), name: "Code-drawn".into(), dir: None }
     }
     fn at(dir: &Path, manifest: Option<Manifest>) -> Self {
-        let id = dir.file_name().and_then(|n| n.to_str()).unwrap_or("art").to_string();
+        let id = dir.file_name().map_or_else(|| "art".into(), |n| n.to_string_lossy().into_owned());
         let name = manifest.map(|m| m.name.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| id.clone());
         Self { id, name, dir: Some(dir.to_path_buf()) }
     }
@@ -747,8 +756,23 @@ pub fn list_packs(root: Option<&Path>, start: Option<&Path>) -> Vec<Pack> {
     {
         packs.push(Pack::at(start, manifest(start)));
     }
+    unique_ids(&mut packs);
     packs.push(Pack::off());
     packs
+}
+
+/// The settings store a pack by its id, so no two packs may share one and none may be `off`
+/// (the code-drawn art). A pack whose folder name is taken (`art-packs/art` beside the start
+/// art `assets/art`, a folder named `off`) is stored by its full path instead, which
+/// [`resolve`] finds again at the next start.
+fn unique_ids(packs: &mut [Pack]) {
+    for i in 0..packs.len() {
+        let taken = packs[i].id == OFF || packs[..i].iter().any(|p| p.id == packs[i].id);
+        if taken && let Some(dir) = &packs[i].dir {
+            let full = fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+            packs[i].id = full.to_string_lossy().into_owned();
+        }
+    }
 }
 
 /// The folder that holds the packs: `CYTOVILLE_ART_PACKS`, else the folder that holds
@@ -758,13 +782,19 @@ fn packs_root() -> Option<PathBuf> {
         return Some(PathBuf::from(root));
     }
     if let Some(art) = std::env::var_os("CYTOVILLE_ART").filter(|v| !v.is_empty() && v != OFF) {
-        return Path::new(&art).parent().map(Path::to_path_buf);
+        return parent_folder(Path::new(&art));
     }
     if cfg!(test) {
         return None;
     }
     let base = default_dir().and_then(|d| d.parent().map(Path::to_path_buf));
     base.map(|b| b.join("art-packs")).filter(|p| p.is_dir())
+}
+
+/// The folder that holds `art`.
+fn parent_folder(art: &Path) -> Option<PathBuf> {
+    // `darkfield` has the empty parent, which cannot be listed.
+    art.parent().map(|p| if p.as_os_str().is_empty() { PathBuf::from(".") } else { p.to_path_buf() })
 }
 
 /// Every pack available now (see [`list_packs`]), led by the pack chosen at launch when it
@@ -812,10 +842,10 @@ pub fn current_index(packs: &[Pack]) -> Option<usize> {
     index_of(packs, find_dir().as_deref())
 }
 fn index_of(packs: &[Pack], dir: Option<&Path>) -> Option<usize> {
-    packs.iter().position(|p| match (&p.dir, dir) {
-        (Some(a), Some(b)) => same_dir(a, b),
-        (None, None) => true,
-        _ => false,
+    // The very path first: a link to a pack is listed too, and finding the first of the two from
+    // the second would make F7 go to the second for ever.
+    packs.iter().position(|p| p.dir.as_deref() == dir).or_else(|| {
+        packs.iter().position(|p| matches!((&p.dir, dir), (Some(a), Some(b)) if same_dir(a, b)))
     })
 }
 
@@ -1154,6 +1184,36 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn cycling_gets_past_an_alias_of_a_pack() {
+        let root = scratch("alias");
+        fs::create_dir_all(root.join("a")).unwrap();
+        fs::write(root.join("a").join(MANIFEST), br#"{"name":"A"}"#).unwrap();
+        std::os::unix::fs::symlink(root.join("a"), root.join("b")).unwrap();
+        let packs = list_packs(Some(&root), None);
+        assert_eq!(packs.len(), 3);
+        for (i, pack) in packs.iter().enumerate() {
+            assert_eq!(index_of(&packs, pack.dir.as_deref()), Some(i));
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_bare_art_folder_name_has_the_current_folder_as_its_parent() {
+        assert_eq!(parent_folder(Path::new("darkfield")), Some(PathBuf::from(".")));
+        assert_eq!(parent_folder(Path::new("packs/darkfield")), Some(PathBuf::from("packs")));
+        assert_eq!(parent_folder(Path::new("/")), None);
+    }
+
+    #[test]
+    fn manifest_fields_the_game_ignores_may_be_anything() {
+        let dir = scratch("loose-manifest");
+        fs::write(dir.join(MANIFEST), br#"{"name":"A","version":2,"look":["a"],"seed":7}"#).unwrap();
+        assert_eq!(manifest(&dir).map(|m| m.name).as_deref(), Some("A"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn layout_all_absolute_position_order_and_anchor() {
         let layout: Layout = serde_json::from_str(
@@ -1360,5 +1420,64 @@ mod tests {
         assert_eq!(step(3, None, false), 2);
         assert_eq!(step(1, Some(0), true), 0);
         assert_eq!(step(0, None, true), 0);
+    }
+
+    /// The settings store a pack by its id, so every listed pack needs its own id that leads
+    /// back to it: a pack folder named `off`, a pack named like the start art (`art-packs/art`
+    /// beside `assets/art`) and a folder whose name is not UTF-8 all came back as another pack.
+    #[test]
+    fn every_pack_has_an_id_of_its_own_that_resolves_to_it() {
+        let root = scratch("ids");
+        let mut names = vec!["art".to_string(), "off".into(), "papercut".into()];
+        for name in &names {
+            fs::create_dir_all(root.join(name)).unwrap();
+            fs::write(root.join(name).join(MANIFEST), "{}").unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let odd = root.join(std::ffi::OsStr::from_bytes(b"pack\xff"));
+            fs::create_dir_all(&odd).unwrap();
+            fs::write(odd.join(MANIFEST), "{}").unwrap();
+            names.push("pack\u{fffd}".into());
+        }
+        let start = scratch("ids-start").join("art");
+        fs::create_dir_all(&start).unwrap();
+        let packs = list_packs(Some(&root), Some(&start));
+        assert_eq!(packs.len(), names.len() + 2, "{packs:?}");
+        for pack in &packs {
+            assert_eq!(packs.iter().filter(|p| p.id == pack.id).count(), 1, "id {:?} is shared: {packs:?}", pack.id);
+            let back = resolve(&pack.id, &packs).unwrap_or_else(|| panic!("id {:?} resolves to nothing", pack.id));
+            assert_eq!(back.dir, pack.dir, "id {:?}", pack.id);
+        }
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(start.parent().unwrap());
+    }
+
+    /// A pack is someone else's folder: a `pack.json` or `layout.json` that is not a regular
+    /// file (a FIFO here; a link to `/dev/zero` likewise) must be ignored, not block the game
+    /// (opening a FIFO waits for a writer) or be read without end.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_file_that_is_not_a_regular_file_never_blocks_the_game() {
+        let dir = scratch("fifo");
+        for name in [MANIFEST, "layout.json"] {
+            let made = std::process::Command::new("mkfifo").arg(dir.join(name)).status().unwrap();
+            assert!(made.success());
+        }
+        let (done, result) = std::sync::mpsc::channel();
+        let pack = dir.clone();
+        std::thread::spawn(move || {
+            let manifest = manifest(&pack);
+            let mut library = Library::default();
+            library.refresh_in(Some(&pack));
+            let _ = done.send((manifest, library.layout.marker));
+        });
+        let (manifest, marker) = result
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("reading the pack blocked on a FIFO");
+        assert_eq!(manifest, None);
+        assert_eq!(marker, 48, "the default layout");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

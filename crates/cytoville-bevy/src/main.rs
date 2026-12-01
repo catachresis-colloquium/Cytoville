@@ -150,20 +150,10 @@ fn main() {
     let seed = arg("--seed").and_then(|s| s.parse().ok()).unwrap_or(7);
     let mut content = Content::builtin();
     if let Some(path) = arg("--package") {
-        let v: cytoville_core::package::Package =
-            serde_json::from_slice(&std::fs::read(path).expect("read package"))
-                .expect("parse package");
-        content = v.load().expect("valid content package");
+        content = load_package(&path).unwrap_or_else(|e| startup_failed(&e));
     }
-    let mut runtime = Runtime::new(
-        content,
-        "euglena",
-        "fresh-daughter",
-        ["gentle", "standard", "fierce"][preferred_difficulty],
-        seed,
-        false,
-    )
-    .expect("new game");
+    let mut runtime =
+        start_game(content, preferred_difficulty, seed).unwrap_or_else(|e| startup_failed(&e));
     let mut network = None;
     let mut message = art_notice;
     if args
@@ -178,13 +168,7 @@ fn main() {
             serde_json::json!({"op":if args.contains(&"--resume".into()){"resume"}else{"join"},"session":session,"key":arg("--key").unwrap_or_default()})
         };
         let (address, request) = if let Some(file) = arg("--resume-file") {
-            let ticket: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(file).expect("read resume file"))
-                    .expect("resume JSON");
-            (
-                ticket["server"].as_str().expect("server").to_string(),
-                ticket["request"].clone(),
-            )
+            read_resume_ticket(&file).unwrap_or_else(|e| startup_failed(&e))
         } else {
             (address, request)
         };
@@ -319,24 +303,43 @@ fn main() {
         std::process::exit(1);
     }
 }
+/// A file given on the command line that cannot be used: say why and exit with status 1,
+/// instead of a panic and a backtrace.
+fn startup_failed(message: &str) -> ! {
+    eprintln!("Cytoville cannot start: {message}");
+    std::process::exit(1)
+}
+/// The content package at `path` (`--package`).
+fn load_package(path: &str) -> Result<Content, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read the package {path}: {e}"))?;
+    let package: cytoville_core::package::Package = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("{path} is not a content package: {e}"))?;
+    package.load().map_err(|e| format!("the package {path} is not valid: {e}"))
+}
+/// The local game the title menu starts from: euglena in fresh-daughter.
+fn start_game(content: Content, difficulty: usize, seed: u32) -> Result<Runtime, String> {
+    let difficulty = ["gentle", "standard", "fierce"].get(difficulty).copied().unwrap_or("standard");
+    Runtime::new(content, "euglena", "fresh-daughter", difficulty, seed, false)
+        .map_err(|e| format!("this content cannot start euglena in fresh-daughter: {e}"))
+}
+/// The server and resume request of a ticket written by [`save_ticket`] (`--resume-file`).
+fn read_resume_ticket(path: &str) -> Result<(String, serde_json::Value), String> {
+    let bytes =
+        std::fs::read(path).map_err(|e| format!("cannot read the resume file {path}: {e}"))?;
+    let ticket: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("{path} is not a resume file: {e}"))?;
+    let server = ticket["server"]
+        .as_str()
+        .ok_or_else(|| format!("the resume file {path} names no server"))?;
+    if !ticket["request"].is_object() {
+        return Err(format!("the resume file {path} holds no resume request"));
+    }
+    Ok((server.to_string(), ticket["request"].clone()))
+}
 fn save_ticket(path: &str, ticket: &serde_json::Value) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    // `mode` applies only when the file is created; an existing ticket keeps its old mode.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    }
-    file.write_all(&serde_json::to_vec(ticket)?)?;
-    Ok(())
+    // Private (it holds the seat's resume key) and replaced whole: a crash part way through
+    // never leaves an empty ticket that cannot resume the seat.
+    settings::write_replacing(std::path::Path::new(path), &serde_json::to_vec(ticket)?, true)
 }
 /// The largest save `load` reads.
 const MAX_SAVE_BYTES: usize = 8 * 1024 * 1024;
@@ -352,19 +355,23 @@ fn save(s: &Session) -> Result<(), String> {
     if bytes.len() > MAX_SAVE_BYTES {
         return Err("This game is too large to save; the last save is kept".into());
     }
-    let temp = s.save.with_extension("tmp");
-    {
+    // Flushed to disk before it replaces the last save (a power cut must not leave an empty one).
+    let temp = {
         let _timing = performance::Span::new("save_write_ms");
-        std::fs::write(&temp, bytes).map_err(|e| e.to_string())?;
-    }
+        settings::write_temporary(&s.save, &bytes, false).map_err(|e| e.to_string())?
+    };
     let _timing = performance::Span::new("save_replace_ms");
-    std::fs::rename(&temp, &s.save).map_err(|e| e.to_string())
+    settings::replace_with(&temp, &s.save).map_err(|e| e.to_string())
 }
 fn load(s: &mut Session) -> Result<(), String> {
-    let bytes = std::fs::read(&s.save).map_err(|e| e.to_string())?;
-    if bytes.len() > MAX_SAVE_BYTES {
-        return Err("Save too large".into());
-    }
+    // An oversized save is refused after reading at most the limit, not all of it.
+    let bytes = settings::read_capped(&s.save, MAX_SAVE_BYTES as u64).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::FileTooLarge {
+            "Save too large".to_string()
+        } else {
+            e.to_string()
+        }
+    })?;
     let rt: Runtime = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     rt.validate()?;
     s.runtime = rt;
@@ -1188,6 +1195,124 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600, "ticket mode {:o}", mode & 0o777);
         let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(written, ticket);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A new ticket replaces the old one whole (written beside it, then renamed over it): a
+    /// reader that opened the old ticket, or a crash part way through, never sees a truncated or
+    /// mixed ticket, which would leave the seat impossible to resume.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_resume_ticket_replaces_the_old_one_whole() {
+        use std::io::Read;
+        let dir = scratch("ticket-swap");
+        let path = dir.join("connection.json");
+        let old = serde_json::json!({"server": "127.0.0.1:4280", "request": {"key": "old-key"}});
+        save_ticket(path.to_str().unwrap(), &old).unwrap();
+        let mut reader = std::fs::File::open(&path).unwrap();
+        let new = serde_json::json!({"server": "127.0.0.1:4280", "request": {"key": "new"}});
+        save_ticket(path.to_str().unwrap(), &new).unwrap();
+        let mut seen = String::new();
+        reader.read_to_string(&mut seen).unwrap();
+        assert_eq!(seen, old.to_string(), "the ticket was rewritten in place");
+        let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written, new);
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left.len(), 1, "temporary file left behind: {left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Bytes this process has read so far (all threads), from `/proc/self/io`.
+    #[cfg(target_os = "linux")]
+    fn bytes_read() -> u64 {
+        std::fs::read_to_string("/proc/self/io")
+            .unwrap()
+            .lines()
+            .find_map(|l| l.strip_prefix("rchar:"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    /// The save and the settings files have size limits (8 MiB, 16 KiB); a file over the limit
+    /// is refused after reading at most the limit, not after reading all of it into memory.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_oversized_save_or_settings_file_is_refused_without_reading_it_whole() {
+        let dir = scratch("oversized");
+        let big = 512u64 << 20; // sparse: takes no disk space
+        let save_path = dir.join("save.json");
+        let settings_path = dir.join("settings.json");
+        for path in [&save_path, &settings_path, &settings_path.with_extension("art-pack")] {
+            std::fs::File::create(path).unwrap().set_len(big).unwrap();
+        }
+        let mut s = local(new_game(Content::builtin()), save_path);
+        let before = bytes_read();
+        assert!(load(&mut s).is_err());
+        let loaded = settings::Settings::load(settings_path);
+        let read = bytes_read() - before;
+        assert_eq!(loaded.preferences.art_pack, None);
+        assert!(read < 64 << 20, "read {} MiB to refuse three oversized files", read >> 20);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `--package`, `--resume-file` and a package without the starting specimen or scenario
+    /// end the game with a message, not a panic and a backtrace.
+    #[test]
+    fn a_bad_package_or_resume_file_is_a_message_not_a_crash() {
+        let dir = scratch("startup");
+        let file = |name: &str, text: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            path.to_str().unwrap().to_string()
+        };
+        let missing = dir.join("missing.json");
+        let outcome = |f: &dyn Fn() -> Result<(), String>| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(Ok(()))
+        };
+        for path in [missing.to_str().unwrap().to_string(), file("junk.json", "not json"), file("other.json", "{}")] {
+            let result = outcome(&|| load_package(&path).map(|_| ()));
+            assert!(result.is_err(), "package {path}: no message");
+        }
+        for (name, text) in [
+            ("none.json", "[]"),
+            ("no-server.json", r#"{"request": {"op": "resume"}}"#),
+            ("number.json", r#"{"server": 4280, "request": {}}"#),
+        ] {
+            let path = file(name, text);
+            let result = outcome(&|| read_resume_ticket(&path).map(|_| ()));
+            assert!(result.is_err(), "resume file {name}: no message");
+        }
+        let missing = missing.to_str().unwrap().to_string();
+        assert!(outcome(&|| read_resume_ticket(&missing).map(|_| ())).is_err());
+        let good = file("good.json", r#"{"server": "127.0.0.1:4280", "request": {"op": "resume", "key": "k"}}"#);
+        let (server, request) = read_resume_ticket(&good).unwrap();
+        assert_eq!((server.as_str(), &request["op"]), ("127.0.0.1:4280", &serde_json::json!("resume")));
+        let mut no_start = Content::builtin();
+        no_start.scenario_order.retain(|s| s != "fresh-daughter");
+        no_start.scenarios.remove("fresh-daughter");
+        let result = outcome(&|| start_game(no_start.clone(), 1, 7).map(|_| ()));
+        assert!(result.is_err(), "a package without the starting scenario: no message");
+        assert!(start_game(Content::builtin(), 1, 7).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Save, then Continue in a fresh session: the same game comes back.
+    #[test]
+    fn a_saved_game_continues_where_it_was() {
+        let dir = scratch("roundtrip");
+        let mut s = local(new_game(Content::builtin()), dir.join("save.json"));
+        let mut other = new_game(Content::builtin());
+        other.game.revision += 5;
+        s.runtime.game.revision += 3;
+        save(&s).unwrap();
+        let expected = serde_json::to_value(&s.runtime).unwrap();
+        let mut fresh = local(other, dir.join("save.json"));
+        fresh.menu = true;
+        load(&mut fresh).unwrap();
+        assert_eq!(serde_json::to_value(&fresh.runtime).unwrap(), expected);
+        assert!(!fresh.menu, "Continue leaves the menu");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
