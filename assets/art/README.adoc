@@ -69,6 +69,9 @@ Every field is optional; the game has built-in defaults and reads the file again
   beyond 4096 map pixels or 400 percent, `width` over 64, `handle` over 4, a
   route or outline of more than 1024 points, or a route longer than 20000 map
   pixels. The last good layout stays.
+* Symbolic links inside the folder are skipped, both pictures and the five
+  subfolders (`city`, `buildings`, ...): copy files in rather than linking them.
+  The folder itself may be a link.
 * `CYTOVILLE_ART=/some/folder` reads from another folder; `CYTOVILLE_ART=off`
   turns painted art off. Otherwise the first existing `assets/art` next to the
   working directory, the executable or the source tree is used.

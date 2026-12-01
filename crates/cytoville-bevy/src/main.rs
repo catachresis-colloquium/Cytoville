@@ -344,8 +344,10 @@ fn save_ticket(path: &str, ticket: &serde_json::Value) -> std::io::Result<()> {
     // never leaves an empty ticket that cannot resume the seat.
     settings::write_replacing(std::path::Path::new(path), &serde_json::to_vec(ticket)?, true)
 }
-/// The largest save `load` reads.
-const MAX_SAVE_BYTES: usize = 8 * 1024 * 1024;
+/// The largest save `load` reads. A game may grow to `cytoville_runtime::MAX_TRACE_EVENTS`
+/// (100 000) trace events at about 200 bytes each when saved, so a full game is about 20 MB;
+/// this leaves room for a large content package on top.
+const MAX_SAVE_BYTES: usize = 32 * 1024 * 1024;
 fn save(s: &Session) -> Result<(), String> {
     if s.network.is_some() {
         return Err("The multiplayer server owns this session".into());
@@ -1171,7 +1173,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The loader refuses saves over 8 MiB; the autosave must not replace a good save with one
+    /// The loader refuses saves over MAX_SAVE_BYTES; the autosave must not replace a good save with one
     /// the game itself will refuse to load (a large content package, a long trace).
     #[test]
     fn a_game_too_large_to_load_never_replaces_the_last_save() {
@@ -1179,7 +1181,7 @@ mod tests {
         let mut s = local(new_game(Content::builtin()), dir.join("save.json"));
         save(&s).unwrap();
         let mut big = Content::builtin();
-        big.specimens.get_mut("euglena").unwrap().blurb = "x".repeat(9 * 1024 * 1024);
+        big.specimens.get_mut("euglena").unwrap().blurb = "x".repeat(MAX_SAVE_BYTES + (1 << 20));
         big.validate().unwrap();
         s.runtime = new_game(big);
         let result = save(&s);
@@ -1245,7 +1247,7 @@ mod tests {
             .unwrap()
     }
 
-    /// The save and the settings files have size limits (8 MiB, 16 KiB); a file over the limit
+    /// The save and the settings files have size limits (32 MiB, 16 KiB); a file over the limit
     /// is refused after reading at most the limit, not after reading all of it into memory.
     #[cfg(target_os = "linux")]
     #[test]
@@ -1264,6 +1266,41 @@ mod tests {
         let read = bytes_read() - before;
         assert_eq!(loaded.preferences.art_pack, None);
         assert!(read < 64 << 20, "read {} MiB to refuse three oversized files", read >> 20);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The runtime lets a game grow to MAX_TRACE_EVENTS trace events; such a game must still
+    /// save and continue (at 8 MiB the save refused it from about 41 000 events on).
+    #[test]
+    fn a_game_with_a_full_trace_still_saves_and_continues() {
+        let dir = scratch("full-trace");
+        let mut rt = new_game(Content::builtin());
+        rt.dispatch(0, &GameCommand::EndTurn).unwrap();
+        let mut v = serde_json::to_value(&rt).unwrap();
+        let full = cytoville_runtime::MAX_TRACE_EVENTS as u64;
+        {
+            let trace = &mut v["trace"];
+            let trope = trace["tropes"].as_array().unwrap().last().unwrap().clone();
+            let event = trace["events"].as_array().unwrap().last().unwrap().clone();
+            let have = trace["events"].as_array().unwrap().len() as u64;
+            for id in have + 1..=full {
+                let mut t = trope.clone();
+                t["id"] = serde_json::json!(id);
+                trace["tropes"].as_array_mut().unwrap().push(t);
+                let mut e = event.clone();
+                e["id"] = serde_json::json!(id);
+                e["trope"] = serde_json::json!(id);
+                e["caused_by"] = serde_json::json!([id - 1]);
+                trace["events"].as_array_mut().unwrap().push(e);
+            }
+        }
+        let grown: Runtime = serde_json::from_value(v).unwrap();
+        grown.validate().unwrap();
+        let mut s = local(grown, dir.join("save.json"));
+        assert_eq!(save(&s), Ok(()), "a full game must save");
+        s.runtime = new_game(Content::builtin());
+        assert_eq!(load(&mut s), Ok(()), "and continue");
+        assert_eq!(s.runtime.trace.events.len() as u64, full);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

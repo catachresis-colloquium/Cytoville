@@ -61,7 +61,7 @@ const MAX_SIDE_CITY: usize = 1024;
 const MAX_SIDE_BUILDING: usize = 768;
 const MAX_SIDE: usize = 512;
 const MAX_FILE_BYTES: u64 = 48 << 20;
-const MAX_DIMENSION: u32 = 8192;
+const MAX_DIMENSION: u32 = 4096;
 
 /// Straight-alpha RGBA8, sRGB.
 pub struct Picture {
@@ -526,6 +526,11 @@ impl Library {
         let mut seen: BTreeMap<String, Stamp> = BTreeMap::new();
         if let Some(dir) = dir {
             for sub in SUBDIRS {
+                // A pack's pictures live in the pack: a symbolic link is skipped whether it
+                // is a picture (below) or one of these folders.
+                if fs::symlink_metadata(dir.join(sub)).is_ok_and(|m| m.file_type().is_symlink()) {
+                    continue;
+                }
                 let Ok(files) = fs::read_dir(dir.join(sub)) else {
                     continue;
                 };
@@ -959,11 +964,43 @@ impl Icons {
 mod tests {
     use super::*;
 
+    /// A pack shows only pictures inside it: a symbolic link is skipped whether it is a
+    /// picture or a whole subfolder (`city -> /elsewhere` showed what lay elsewhere).
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_shows_no_pictures_through_a_symbolic_link() {
+        let dir = scratch("symlinks");
+        let outside = dir.join("outside");
+        write_png(&outside.join("backdrop.png"), 1, 1, png::ColorType::Rgba, &[1, 2, 3, 255]);
+        let pack = dir.join("pack");
+        fs::create_dir_all(pack.join("buildings")).unwrap();
+        std::os::unix::fs::symlink(&outside, pack.join("city")).unwrap();
+        std::os::unix::fs::symlink(outside.join("backdrop.png"), pack.join("buildings/home.png")).unwrap();
+        let mut lib = Library::default();
+        lib.refresh_in(Some(&pack));
+        assert!(lib.get("buildings/home.png").is_none(), "a linked picture was shown");
+        assert!(lib.get("city/backdrop.png").is_none(), "a picture in a linked folder was shown");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("cytoville-art-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Pictures are shown at most 1024 px wide; a source over 4096 px only costs decode time
+    /// and memory on the frame that loads it (an 8192 px square is 256 MiB decoded).
+    #[test]
+    fn a_picture_over_4096_px_is_not_decoded() {
+        let dir = scratch("dimension");
+        let path = dir.join("wide.png");
+        write_png(&path, 4097, 1, png::ColorType::Grayscale, &[0; 4097]);
+        assert!(load(&path, MAX_SIDE).is_none(), "a 4097 px picture was decoded");
+        write_png(&path, 4096, 1, png::ColorType::Grayscale, &[0; 4096]);
+        assert!(load(&path, MAX_SIDE).is_some(), "a 4096 px picture was refused");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn write_png(path: &Path, w: u32, h: u32, color: png::ColorType, data: &[u8]) {
