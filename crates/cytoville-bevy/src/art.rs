@@ -75,11 +75,21 @@ impl Picture {
     /// bleed their colour into the edge of a cut-out.
     pub fn resized(&self, dw: usize, dh: usize) -> Picture {
         let (dw, dh) = (dw.max(1), dh.max(1));
-        let mut out = vec![0u8; dw * dh * 4];
-        for dy in 0..dh {
+        self.resized_region((dw, dh), (0, 0), (dw, dh))
+    }
+
+    /// The `w` x `h` window at (`left`, `top`) of this picture resized to `dw` x `dh`.
+    fn resized_region(
+        &self,
+        (dw, dh): (usize, usize),
+        (left, top): (usize, usize),
+        (w, h): (usize, usize),
+    ) -> Picture {
+        let mut out = vec![0u8; w * h * 4];
+        for dy in top..top + h {
             let y0 = dy * self.h / dh;
             let y1 = ((dy + 1) * self.h).div_ceil(dh).clamp(y0 + 1, self.h);
-            for dx in 0..dw {
+            for dx in left..left + w {
                 let x0 = dx * self.w / dw;
                 let x1 = ((dx + 1) * self.w).div_ceil(dw).clamp(x0 + 1, self.w);
                 let (mut r, mut g, mut b, mut a, mut n) = (0f32, 0f32, 0f32, 0f32, 0f32);
@@ -95,7 +105,7 @@ impl Picture {
                     }
                 }
                 if a > 0.0 {
-                    let o = (dy * dw + dx) * 4;
+                    let o = ((dy - top) * w + (dx - left)) * 4;
                     out[o] = (r / a + 0.5) as u8;
                     out[o + 1] = (g / a + 0.5) as u8;
                     out[o + 2] = (b / a + 0.5) as u8;
@@ -103,11 +113,7 @@ impl Picture {
                 }
             }
         }
-        Picture {
-            w: dw,
-            h: dh,
-            rgba: out,
-        }
+        Picture { w, h, rgba: out }
     }
 
     /// Scale to fill `dw` x `dh` exactly, keeping the aspect and cropping the
@@ -116,14 +122,9 @@ impl Picture {
         let scale = (dw as f32 / self.w as f32).max(dh as f32 / self.h as f32);
         let sw = ((self.w as f32 * scale).ceil() as usize).max(dw);
         let sh = ((self.h as f32 * scale).ceil() as usize).max(dh);
-        let big = self.resized(sw, sh);
+        // Only the visible window is made: a narrow picture scaled whole can need gigabytes.
         let (left, top) = ((sw - dw) / 2, (sh - dh) / 2);
-        let mut rgba = Vec::with_capacity(dw * dh * 4);
-        for y in 0..dh {
-            let k = ((top + y) * sw + left) * 4;
-            rgba.extend_from_slice(&big.rgba[k..k + dw * 4]);
-        }
-        Picture { w: dw, h: dh, rgba }
+        self.resized_region((sw, sh), (left, top), (dw, dh))
     }
 
     /// Scale to fit inside `size` x `size`, keeping the aspect, centred on a
@@ -1044,6 +1045,41 @@ mod tests {
         assert_eq!(squared.rgba[3], 0);
         assert_eq!(squared.rgba[(1 * 4) * 4 + 3], 255);
         assert_eq!(squared.rgba[(3 * 4) * 4 + 3], 0);
+    }
+
+    /// A very narrow backdrop: scaling it whole before cropping would need 4 GiB.
+    #[test]
+    fn cover_allocates_only_the_visible_region() {
+        let src = Picture {
+            w: 1,
+            h: 1024,
+            rgba: [7u8, 8, 9, 255].repeat(1024),
+        };
+        let out = src.cover(1024, 900);
+        assert_eq!((out.w, out.h, out.rgba.len()), (1024, 900, 1024 * 900 * 4));
+        assert!(out.rgba.chunks_exact(4).all(|p| p == [7, 8, 9, 255]));
+    }
+
+    /// The cropped resize gives the pixels that resizing and then cropping gave.
+    #[test]
+    fn cover_matches_resize_then_crop() {
+        let src = Picture {
+            w: 7,
+            h: 3,
+            rgba: (0..7 * 3 * 4).map(|i| (i * 37 % 251) as u8).collect(),
+        };
+        let (dw, dh) = (5, 8);
+        let scale = (dw as f32 / 7.0).max(dh as f32 / 3.0);
+        let (sw, sh) = ((7.0 * scale).ceil() as usize, (3.0 * scale).ceil() as usize);
+        let big = src.resized(sw, sh);
+        let (left, top) = ((sw - dw) / 2, (sh - dh) / 2);
+        let want: Vec<u8> = (0..dh)
+            .flat_map(|y| {
+                let k = ((top + y) * sw + left) * 4;
+                big.rgba[k..k + dw * 4].to_vec()
+            })
+            .collect();
+        assert_eq!(src.cover(dw, dh).rgba, want);
     }
 
     #[test]

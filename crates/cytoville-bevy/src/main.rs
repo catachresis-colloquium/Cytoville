@@ -26,6 +26,8 @@ struct Session {
     runtime: Runtime,
     network: Option<network::Network>,
     menu: bool,
+    /// A game was begun or loaded: false on the title screen at launch, whose runtime is unstarted.
+    started: bool,
     dirty: bool,
     specimen: usize,
     scenario: usize,
@@ -231,6 +233,7 @@ fn main() {
             runtime,
             network,
             menu,
+            started: !menu,
             dirty: true,
             specimen: 0,
             scenario: 0,
@@ -382,6 +385,7 @@ fn load(s: &mut Session) -> Result<(), String> {
     if s.scenario >= s.runtime.content.scenario_order.len() {
         s.scenario = 0;
     }
+    s.started = true;
     s.menu = false;
     s.page = 0;
     Ok(())
@@ -471,6 +475,7 @@ fn interact(
             }) {
                 Ok(rt) => {
                     s.runtime = rt;
+                    s.started = true;
                     s.menu = false;
                     s.page = 0;
                     s.message.clear();
@@ -687,7 +692,8 @@ fn keyboard(
         return;
     }
     typed.clear();
-    if keys.just_pressed(KeyCode::F5) {
+    // Not on the title screen, whose unstarted game would replace the save.
+    if keys.just_pressed(KeyCode::F5) && s.started {
         s.message = save(&s).map(|_| "Saved".into()).unwrap_or_else(|e| e);
         s.dirty = true;
     }
@@ -706,7 +712,8 @@ fn keyboard(
     if keys.just_pressed(KeyCode::Space) && !s.menu {
         command(&mut s, GameCommand::EndTurn);
     }
-    if keys.just_pressed(KeyCode::Escape) && s.network.is_none() {
+    // On the title screen there is no game to go back to (only the unstarted one).
+    if keys.just_pressed(KeyCode::Escape) && s.network.is_none() && s.started {
         s.menu = !s.menu;
         s.dirty = true;
     }
@@ -987,6 +994,7 @@ mod tests {
             runtime,
             network: None,
             menu: false,
+            started: true,
             dirty: false,
             specimen: 0,
             scenario: 0,
@@ -1064,6 +1072,7 @@ mod tests {
             .unwrap(),
             network: None,
             menu: false,
+            started: true,
             dirty: false,
             specimen: 0,
             scenario: 0,
@@ -1104,6 +1113,7 @@ mod tests {
             runtime,
             network: None,
             menu: false,
+            started: true,
             dirty: false,
             specimen: 0,
             scenario: 0,
@@ -1298,6 +1308,85 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// On the title screen the runtime is the unstarted game made at launch: F5 there must not
+    /// write it over the save that Continue would load.
+    #[test]
+    fn f5_on_the_title_screen_keeps_the_save() {
+        let dir = scratch("title-f5");
+        let path = dir.join("save.json");
+        std::fs::write(&path, b"earlier game").unwrap();
+        let mut s = local(new_game(Content::builtin()), path.clone());
+        s.menu = true;
+        s.started = false;
+        let mut app = App::new();
+        app.insert_resource(s)
+            .insert_resource(settings::Settings::default())
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<bevy::input::keyboard::KeyboardInput>()
+            .add_systems(Update, keyboard);
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::F5);
+        app.update();
+        assert_eq!(std::fs::read(&path).unwrap(), b"earlier game");
+        // In a game the key still saves.
+        app.world_mut().resource_mut::<Session>().menu = false;
+        app.world_mut().resource_mut::<Session>().started = true;
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::F5);
+        app.update();
+        assert_ne!(std::fs::read(&path).unwrap(), b"earlier game");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Second review, 28 Nov. Escape on the title screen showed the unstarted launch game; F5 or
+    /// any accepted command (autosave) then wrote it over the save that Continue would load.
+    #[test]
+    fn escape_on_the_title_screen_keeps_the_save() {
+        let dir = scratch("title-escape");
+        let path = dir.join("save.json");
+        std::fs::write(&path, b"earlier game").unwrap();
+        let mut s = local(new_game(Content::builtin()), path.clone());
+        s.menu = true;
+        s.started = false;
+        let mut app = App::new();
+        app.insert_resource(s)
+            .insert_resource(settings::Settings::default())
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<bevy::input::keyboard::KeyboardInput>()
+            .add_systems(Update, keyboard);
+        for key in [KeyCode::Escape, KeyCode::F5, KeyCode::Space] {
+            {
+                let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                keys.reset_all();
+                keys.press(key);
+            }
+            app.update();
+            assert!(app.world().resource::<Session>().menu, "{key:?} left the title screen");
+            assert_eq!(std::fs::read(&path).unwrap(), b"earlier game", "{key:?} replaced the save");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Second review, 28 Nov: in the menu of a game already begun, F5 saves that game (as before
+    /// this patch); only the title screen's unstarted game is kept from the save.
+    #[test]
+    fn f5_in_the_menu_of_a_begun_game_saves() {
+        let dir = scratch("menu-f5");
+        let path = dir.join("save.json");
+        std::fs::write(&path, b"earlier game").unwrap();
+        let mut s = local(new_game(Content::builtin()), path.clone());
+        s.menu = true;
+        let mut app = App::new();
+        app.insert_resource(s)
+            .insert_resource(settings::Settings::default())
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<bevy::input::keyboard::KeyboardInput>()
+            .add_systems(Update, keyboard);
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::F5);
+        app.update();
+        assert_ne!(std::fs::read(&path).unwrap(), b"earlier game");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Save, then Continue in a fresh session: the same game comes back.
     #[test]
     fn a_saved_game_continues_where_it_was() {
@@ -1346,6 +1435,7 @@ mod tests {
                 resume: serde_json::Value::Null,
             }),
             menu: false,
+            started: true,
             dirty: false,
             specimen: 0,
             scenario: 0,
