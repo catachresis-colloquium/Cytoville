@@ -21,6 +21,11 @@
 //! The art directory is `CYTOVILLE_ART` when set (`off` or empty disables
 //! painted art), otherwise the first existing `assets/art` next to the working
 //! directory, the executable or the source tree.
+//!
+//! Art packs: a folder with a `pack.json` manifest is a complete art set that can be
+//! switched to while the game runs, like a texture pack (F7, the Video settings tab,
+//! `--art-pack <id>`). Packs are the folders of the packs root: `CYTOVILLE_ART_PACKS`,
+//! else the folder that holds `CYTOVILLE_ART`, else the first existing `assets/art-packs`.
 use bevy::{
     asset::RenderAssetUsages,
     prelude::*,
@@ -309,6 +314,30 @@ impl Default for Roads {
     }
 }
 
+/// Where one district's name plate sits (`layout.json` `plates.<id>`). Every field is optional;
+/// a missing one keeps the value of the current placement (below the node, or beside it with
+/// `plates_side`).
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Plate {
+    /// From the node to the plate's anchor, in percent of the map; `dy` is the plate's top edge.
+    pub dx: Option<f32>,
+    pub dy: Option<f32>,
+    /// Which edge of the plate stands on the anchor's `x`.
+    pub align: Option<Align>,
+}
+
+/// Horizontal alignment of a name plate on its anchor.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Align {
+    /// The plate's left edge is on the anchor (the plate reaches right).
+    Left,
+    /// The plate's right edge is on the anchor (the plate reaches left).
+    Right,
+    Center,
+}
+
 /// Debug drawing for layout work: outlines painted over the map (never needed to play).
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -343,6 +372,10 @@ pub struct Layout {
     pub nodes: HashMap<String, [f32; 2]>,
     pub roads: Roads,
     pub debug: Debug,
+    /// Name plates beside their nodes (left or right, towards the nearer map edge) instead of below.
+    pub plates_side: bool,
+    /// Per district: where its name plate sits.
+    pub plates: HashMap<String, Plate>,
 }
 impl Default for Layout {
     fn default() -> Self {
@@ -357,6 +390,8 @@ impl Default for Layout {
             nodes: HashMap::new(),
             roads: Roads::default(),
             debug: Debug::default(),
+            plates_side: false,
+            plates: HashMap::new(),
         }
     }
 }
@@ -407,13 +442,25 @@ pub struct Library {
     generation: u64,
     layout: Arc<Layout>,
     layout_stamp: Option<Stamp>,
+    /// The directory the entries were read from.
+    dir: Option<PathBuf>,
 }
 
 impl Library {
     /// Re-read `dir` and report whether any picture appeared, changed or went
     /// away. A file that fails to decode (a half-written upload, say) keeps the
     /// last good picture, and is tried again as soon as its size or time moves.
+    /// When `dir` is a different directory (another art pack), nothing of the old
+    /// one is kept: not its pictures, not its layout, not a "last good" fallback.
     pub fn refresh_in(&mut self, dir: Option<&Path>) -> bool {
+        let mut switched = false;
+        if self.dir.as_deref() != dir {
+            switched = self.entries.values().any(|e| e.picture.is_some()) || self.layout_stamp.is_some();
+            self.entries.clear();
+            self.layout = Arc::new(Layout::default());
+            self.layout_stamp = None;
+            self.dir = dir.map(Path::to_path_buf);
+        }
         let mut seen: BTreeMap<String, Stamp> = BTreeMap::new();
         if let Some(dir) = dir {
             for sub in SUBDIRS {
@@ -439,7 +486,7 @@ impl Library {
                 }
             }
         }
-        let mut changed = false;
+        let mut changed = switched;
         // layout.json: re-read when it changes; an unreadable (half-written) file keeps the last good one.
         let layout_path = dir.map(|d| d.join("layout.json"));
         let stamp = layout_path
@@ -510,11 +557,22 @@ impl Default for Library {
             generation: 0,
             layout: Arc::new(Layout::default()),
             layout_stamp: None,
+            dir: None,
         }
     }
 }
 
+/// The art folder in use: the pack chosen while playing, else [`default_dir`].
 fn find_dir() -> Option<PathBuf> {
+    match CHOICE.lock().map(|c| c.clone()).unwrap_or(Choice::Auto) {
+        Choice::Dir(dir) => Some(dir),
+        Choice::Off => None,
+        Choice::Auto => default_dir(),
+    }
+}
+
+/// The art folder the game starts with: `CYTOVILLE_ART`, else the first existing `assets/art`.
+fn default_dir() -> Option<PathBuf> {
     let forced = std::env::var_os("CYTOVILLE_ART");
     // Unit tests never read the repository's real art unless they ask to.
     if cfg!(test) && forced.is_none() {
@@ -534,6 +592,200 @@ fn find_dir() -> Option<PathBuf> {
     }
     candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/art"));
     candidates.into_iter().find(|p| p.is_dir())
+}
+
+/// Which art the player picked while playing (F7, settings, `--art-pack`).
+#[derive(Clone, Debug, PartialEq)]
+enum Choice {
+    /// No choice: [`default_dir`].
+    Auto,
+    Dir(PathBuf),
+    /// The code-drawn art.
+    Off,
+}
+static CHOICE: Mutex<Choice> = Mutex::new(Choice::Auto);
+
+/// The manifest that makes a folder a switchable art pack. Only `name` is used by the game;
+/// the other fields are for people and tools (`look`, `version`, seeds, provenance, ...).
+pub const MANIFEST: &str = "pack.json";
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Manifest {
+    /// Shown in the game ("Papercut"). Empty: the folder name.
+    pub name: String,
+    pub look: String,
+    pub version: String,
+}
+
+/// A manifest larger than this is not a manifest.
+const MAX_MANIFEST_BYTES: u64 = 64 << 10;
+
+/// The manifest of the pack in `dir`, if it has a readable one.
+pub fn manifest(dir: &Path) -> Option<Manifest> {
+    let path = dir.join(MANIFEST);
+    if fs::metadata(&path).ok()?.len() > MAX_MANIFEST_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+/// One art set the player can switch to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pack {
+    /// What settings and `--art-pack` store: the folder name, or `off` for the code-drawn art.
+    pub id: String,
+    /// Shown to the player.
+    pub name: String,
+    /// `None` for the code-drawn art.
+    pub dir: Option<PathBuf>,
+}
+pub const OFF: &str = "off";
+
+impl Pack {
+    fn off() -> Self {
+        Self { id: OFF.into(), name: "Code-drawn".into(), dir: None }
+    }
+    fn at(dir: &Path, manifest: Option<Manifest>) -> Self {
+        let id = dir.file_name().and_then(|n| n.to_str()).unwrap_or("art").to_string();
+        let name = manifest.map(|m| m.name.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| id.clone());
+        Self { id, name, dir: Some(dir.to_path_buf()) }
+    }
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+}
+
+/// Every pack the player can switch to, in this order: the folders of `root` that have a
+/// readable `pack.json` (by folder name), then `start` (the art the game would use by itself)
+/// when it is not one of them, then the code-drawn art.
+pub fn list_packs(root: Option<&Path>, start: Option<&Path>) -> Vec<Pack> {
+    let mut dirs: Vec<PathBuf> = root
+        .and_then(|r| fs::read_dir(r).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    let mut packs: Vec<Pack> =
+        dirs.iter().filter_map(|d| manifest(d).map(|m| Pack::at(d, Some(m)))).collect();
+    if let Some(start) = start
+        && start.is_dir()
+        && !packs.iter().any(|p| p.dir.as_deref().is_some_and(|d| same_dir(d, start)))
+    {
+        packs.push(Pack::at(start, manifest(start)));
+    }
+    packs.push(Pack::off());
+    packs
+}
+
+/// The folder that holds the packs: `CYTOVILLE_ART_PACKS`, else the folder that holds
+/// `CYTOVILLE_ART` (so its sibling packs can be cycled), else the first existing `assets/art-packs`.
+fn packs_root() -> Option<PathBuf> {
+    if let Some(root) = std::env::var_os("CYTOVILLE_ART_PACKS").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(root));
+    }
+    if let Some(art) = std::env::var_os("CYTOVILLE_ART").filter(|v| !v.is_empty() && v != OFF) {
+        return Path::new(&art).parent().map(Path::to_path_buf);
+    }
+    if cfg!(test) {
+        return None;
+    }
+    let base = default_dir().and_then(|d| d.parent().map(Path::to_path_buf));
+    base.map(|b| b.join("art-packs")).filter(|p| p.is_dir())
+}
+
+/// Every pack available now (see [`list_packs`]), led by the pack chosen at launch when it
+/// is not one of them (see [`with_launch`]).
+pub fn available() -> Vec<Pack> {
+    let launched = LAUNCHED.lock().ok().and_then(|l| l.clone());
+    with_launch(list_packs(packs_root().as_deref(), default_dir().as_deref()), launched.as_ref())
+}
+
+/// The pack chosen at launch (`--art-pack`, or the saved choice), if any.
+static LAUNCHED: Mutex<Option<Pack>> = Mutex::new(None);
+
+/// `packs` with `launched` as the first entry when it is a folder that is not already one of
+/// them (`--art-pack <path>` outside the packs root), so F7 can come back to it.
+fn with_launch(mut packs: Vec<Pack>, launched: Option<&Pack>) -> Vec<Pack> {
+    if let Some(pack) = launched
+        && pack.dir.is_some()
+        && index_of(&packs, pack.dir.as_deref()).is_none()
+    {
+        packs.insert(0, pack.clone());
+    }
+    packs
+}
+
+/// The pack a stored or typed name means: `off`, the id (folder name) of a listed pack, or a
+/// path to a folder. A path to a listed pack is that pack; any other folder's id is the path as
+/// given, so that saving it and resolving it again at the next start finds the same folder.
+pub fn resolve(name: &str, packs: &[Pack]) -> Option<Pack> {
+    let name = name.trim();
+    if name == OFF {
+        return Some(Pack::off());
+    }
+    if let Some(pack) = packs.iter().find(|p| p.id == name && p.dir.is_some()) {
+        return Some(pack.clone());
+    }
+    let path = Path::new(name);
+    (path.components().count() > 1 && path.is_dir()).then(|| match index_of(packs, Some(path)) {
+        Some(i) => packs[i].clone(),
+        None => Pack { id: name.into(), ..Pack::at(path, manifest(path)) },
+    })
+}
+
+/// Which of `packs` is drawn now, if any.
+pub fn current_index(packs: &[Pack]) -> Option<usize> {
+    index_of(packs, find_dir().as_deref())
+}
+fn index_of(packs: &[Pack], dir: Option<&Path>) -> Option<usize> {
+    packs.iter().position(|p| match (&p.dir, dir) {
+        (Some(a), Some(b)) => same_dir(a, b),
+        (None, None) => true,
+        _ => false,
+    })
+}
+
+/// The next (or previous) of `len` packs after `current`; from a pack that is not in the
+/// list, forward goes to the first and backward to the last.
+pub fn step(len: usize, current: Option<usize>, forward: bool) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    match (current, forward) {
+        (Some(i), true) => (i + 1) % len,
+        (Some(i), false) => (i + len - 1) % len,
+        (None, true) => 0,
+        (None, false) => len - 1,
+    }
+}
+
+/// Draw `pack` from now on. The next [`refresh`] loads it; nothing of the old pack is kept.
+pub fn select(pack: &Pack) {
+    if let Ok(mut choice) = CHOICE.lock() {
+        *choice = pack.dir.clone().map_or(Choice::Off, Choice::Dir);
+    }
+}
+
+/// Start with `pack`, and keep it in the F7 cycle for the rest of the session (as the first
+/// entry when it is outside the packs root).
+pub fn launch(pack: &Pack) {
+    if let Ok(mut launched) = LAUNCHED.lock() {
+        *launched = Some(pack.clone());
+    }
+    select(pack);
+}
+
+/// The name of the art drawn now.
+pub fn current_name() -> String {
+    let packs = available();
+    match current_index(&packs) {
+        Some(i) => packs[i].name.clone(),
+        None => find_dir().map_or_else(|| Pack::off().name, |d| Pack::at(&d, manifest(&d)).name),
+    }
 }
 
 static LIBRARY: OnceLock<Mutex<Library>> = OnceLock::new();
@@ -853,5 +1105,137 @@ mod tests {
         // no `all` and nothing set: the per-id built-in width and the centre anchor
         let plain = Layout::default().building("university");
         assert_eq!((plain.w, plain.ax, plain.ay), (260, 0.5, 0.5));
+    }
+
+    #[test]
+    fn layout_plates() {
+        // off by default: existing layouts keep their plates where they were
+        let d = Layout::default();
+        assert!(!d.plates_side && d.plates.is_empty());
+        let layout: Layout = serde_json::from_str(
+            r#"{"plates_side": true,
+                "plates": {"gym": {"dx": 4.5, "dy": -3, "align": "left"}, "diner": {"align": "center"}}}"#,
+        )
+        .unwrap();
+        assert!(layout.plates_side);
+        assert_eq!(layout.plates["gym"], Plate { dx: Some(4.5), dy: Some(-3.0), align: Some(Align::Left) });
+        assert_eq!(layout.plates["diner"], Plate { dx: None, dy: None, align: Some(Align::Center) });
+        // an unknown alignment is a bad file (the last good layout is kept)
+        assert!(serde_json::from_str::<Layout>(r#"{"plates": {"gym": {"align": "middle"}}}"#).is_err());
+    }
+
+    /// Two packs whose files have the same names, sizes and times (a pack made by copying
+    /// another and repainting): switching must load the new pictures and the new layout, and a
+    /// file the new pack lacks must go back to the code-drawn art, not keep the old pack's.
+    #[test]
+    fn switching_packs_keeps_nothing_of_the_old_pack() {
+        let root = scratch("switch");
+        let (a, b) = (root.join("a"), root.join("b"));
+        write_png(&a.join("specimens/amoeba.png"), 1, 1, png::ColorType::Rgba, &[1, 1, 1, 255]);
+        write_png(&a.join("city/backdrop.png"), 1, 1, png::ColorType::Rgba, &[5, 5, 5, 255]);
+        fs::write(a.join("layout.json"), br#"{"marker": 70}"#).unwrap();
+        write_png(&b.join("specimens/amoeba.png"), 1, 1, png::ColorType::Rgba, &[2, 2, 2, 255]);
+        // same length and modification time as a's file
+        let when = fs::metadata(a.join("specimens/amoeba.png")).unwrap().modified().unwrap();
+        fs::File::options().write(true).open(b.join("specimens/amoeba.png")).unwrap().set_modified(when).unwrap();
+        let mut library = Library::default();
+        assert!(library.refresh_in(Some(&a)));
+        assert_eq!(library.get("specimens/amoeba.png").unwrap().rgba, [1, 1, 1, 255]);
+        assert_eq!(library.layout.marker, 70);
+        let before = library.generation;
+        assert!(library.refresh_in(Some(&b)));
+        assert!(library.generation > before);
+        assert_eq!(library.get("specimens/amoeba.png").unwrap().rgba, [2, 2, 2, 255]);
+        assert!(library.get("city/backdrop.png").is_none(), "b has no backdrop: code-drawn water");
+        assert_eq!(library.layout.marker, 48, "b has no layout.json: the defaults, not a's");
+        // switching to the code-drawn art clears everything; back to a loads a again
+        assert!(library.refresh_in(None));
+        assert!(library.get("specimens/amoeba.png").is_none());
+        assert!(library.refresh_in(Some(&a)));
+        assert_eq!(library.layout.marker, 70);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn packs_are_folders_with_a_manifest_then_the_start_art_then_code_drawn() {
+        let root = scratch("packs");
+        for (dir, manifest) in [
+            ("papercut_iso", Some(r#"{"name": "Papercut", "look": "papercut", "version": "1", "seeds": [1]}"#)),
+            ("darkfield_iso", Some(r#"{"name": "  "}"#)),
+            ("isometric", None),
+            ("broken", Some("{not json")),
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            if let Some(text) = manifest {
+                fs::write(root.join(dir).join(MANIFEST), text).unwrap();
+            }
+        }
+        fs::write(root.join("notes.txt"), b"x").unwrap();
+        let packs = list_packs(Some(&root), None);
+        let ids: Vec<&str> = packs.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["darkfield_iso", "papercut_iso", OFF]);
+        assert_eq!(packs[0].name, "darkfield_iso", "a blank name falls back to the folder");
+        assert_eq!(packs[1].name, "Papercut");
+        assert_eq!(packs[2].dir, None);
+        // the art the game started with is listed once, also when it has no manifest
+        let with_start = list_packs(Some(&root), Some(&root.join("isometric")));
+        assert_eq!(with_start.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["darkfield_iso", "papercut_iso", "isometric", OFF]);
+        assert_eq!(list_packs(Some(&root), Some(&root.join("papercut_iso"))).len(), 3);
+        // no packs root at all: the start art and the code-drawn art
+        assert_eq!(list_packs(None, None), [Pack::off()]);
+        // names resolve to packs; unknown names do not
+        assert_eq!(resolve("papercut_iso", &packs).unwrap().name, "Papercut");
+        assert_eq!(resolve("off", &packs).unwrap().dir, None);
+        assert!(resolve("missing", &packs).is_none());
+        assert!(resolve("broken", &packs).is_none(), "a bad manifest is not a pack");
+        let isometric = root.join("isometric");
+        let by_path = resolve(isometric.to_str().unwrap(), &packs).unwrap();
+        assert_eq!(by_path.id, isometric.to_str().unwrap(), "a folder outside the list is saved as its path");
+        assert_eq!(by_path.dir.as_deref(), Some(isometric.as_path()));
+        assert_eq!(resolve(root.join("papercut_iso").to_str().unwrap(), &packs).unwrap().id, "papercut_iso");
+        assert_eq!(index_of(&packs, Some(&root.join("papercut_iso"))), Some(1));
+        assert_eq!(index_of(&packs, None), Some(2));
+        assert_eq!(index_of(&packs, Some(&root.join("isometric"))), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// `--art-pack <path>` with a folder outside the packs root: it is the first entry of the
+    /// cycle, so F7 from it goes to the first pack and Shift+F7 from there comes back to it.
+    #[test]
+    fn a_pack_given_by_path_at_launch_is_first_in_the_cycle() {
+        let root = scratch("launch");
+        let elsewhere = scratch("launch-elsewhere");
+        for dir in [root.join("darkfield_iso"), root.join("papercut_iso"), elsewhere.join("mine")] {
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(MANIFEST), r#"{"name": "x"}"#).unwrap();
+        }
+        let listed = list_packs(Some(&root), None);
+        let mine = resolve(elsewhere.join("mine").to_str().unwrap(), &listed).unwrap();
+        let packs = with_launch(listed.clone(), Some(&mine));
+        let ids: Vec<&str> = packs.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, [mine.id.as_str(), "darkfield_iso", "papercut_iso", OFF]);
+        let start = index_of(&packs, mine.dir.as_deref());
+        assert_eq!(start, Some(0));
+        assert_eq!(step(packs.len(), start, true), 1);
+        assert_eq!(step(packs.len(), Some(1), false), 0, "Shift+F7 returns to the launch pack");
+        // the saved id finds the same folder at the next start
+        assert_eq!(resolve(&mine.id, &packs).unwrap().dir, mine.dir);
+        // a launch pack that is already listed, or the code-drawn art, is not added twice
+        assert_eq!(with_launch(listed.clone(), Some(&listed[1])), listed);
+        assert_eq!(with_launch(listed.clone(), Some(&Pack::off())), listed);
+        assert_eq!(with_launch(listed.clone(), None), listed);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&elsewhere);
+    }
+
+    #[test]
+    fn stepping_through_packs_wraps_both_ways() {
+        assert_eq!(step(3, Some(0), true), 1);
+        assert_eq!(step(3, Some(2), true), 0);
+        assert_eq!(step(3, Some(0), false), 2);
+        assert_eq!(step(3, None, true), 0);
+        assert_eq!(step(3, None, false), 2);
+        assert_eq!(step(1, Some(0), true), 0);
+        assert_eq!(step(0, None, true), 0);
     }
 }

@@ -7,7 +7,7 @@ use bevy::{
     window::{MonitorSelection, PresentMode, WindowMode},
 };
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 type ResearchResult = Result<cytoville_runtime::research::HarnessReceipt, String>;
 type ResearchInbox = std::sync::Mutex<std::sync::mpsc::Receiver<ResearchResult>>;
 
@@ -60,6 +60,7 @@ pub enum Preference {
     Weevil,
     AiCapability,
     AiName,
+    ArtPack,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -75,6 +76,12 @@ pub struct Preferences {
     pub decorated: bool,
     pub resolution: usize,
     pub frame_queue: u32,
+    /// The art pack chosen while playing (`art::Pack::id`); none: the art the game finds by itself.
+    /// Kept in its own file beside the settings file ([`art_pack_path`]), never in this one: this
+    /// struct denies unknown fields, so a build without art packs would reject a settings file
+    /// that names it and fall back to defaults for every setting.
+    #[serde(skip)]
+    pub art_pack: Option<String>,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -89,6 +96,7 @@ impl Default for Preferences {
             decorated: true,
             resolution: 0,
             frame_queue: 0,
+            art_pack: None,
         }
     }
 }
@@ -167,6 +175,14 @@ impl Settings {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => result.notice = format!("Cannot read settings: {error}"),
         }
+        match std::fs::read(art_pack_path(&path)) {
+            Ok(bytes) => match std::str::from_utf8(&bytes).map(str::trim) {
+                Ok(id) if !id.is_empty() && id.len() <= 255 => result.preferences.art_pack = Some(id.into()),
+                _ => result.notice = "The saved art pack choice was invalid; using the default art.".into(),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => result.notice = format!("Cannot read the saved art pack choice: {error}"),
+        }
         result
     }
 
@@ -175,7 +191,7 @@ impl Settings {
         match self.tab {
             Tab::Performance => &[FrameQueue, Adiabatic],
             Tab::Accessibility => &[Contrast, Motion, Music],
-            Tab::Video => &[Vsync, Fullscreen, Border, Resolution],
+            Tab::Video => &[Vsync, Fullscreen, Border, Resolution, ArtPack],
             Tab::Game => &[Weevil],
             Tab::Players => &[AiCapability, AiName],
             _ => &[],
@@ -204,6 +220,10 @@ impl Settings {
                 self.edit_ai_name = Some(p.rival.name.clone().unwrap_or_else(|| "Rival".into()));
                 return;
             }
+            ArtPack => {
+                self.notice = self.cycle_art_pack(true);
+                return;
+            }
             Adiabatic => {
                 self.research_open = !self.research_open;
                 self.selected = 7;
@@ -226,6 +246,20 @@ impl Settings {
         self.notice.clear();
         self.persist();
     }
+    /// Switch to the next (or previous) art pack, remember it, and say what is drawn now.
+    /// The pictures change on the next art refresh (at most a second later).
+    pub fn cycle_art_pack(&mut self, forward: bool) -> String {
+        let packs = crate::art::available();
+        if packs.len() < 2 {
+            return "No art packs found: put pack folders (each with a pack.json) in assets/art-packs or CYTOVILLE_ART_PACKS.".into();
+        }
+        let index = crate::art::step(packs.len(), crate::art::current_index(&packs), forward);
+        let pack = &packs[index];
+        crate::art::select(pack);
+        self.preferences.art_pack = Some(pack.id.clone());
+        self.persist();
+        format!("Art: {} ({}/{}) · F7 next, Shift+F7 back", pack.name, index + 1, packs.len())
+    }
     pub fn set_difficulty(&mut self, difficulty: usize) {
         if difficulty < 3 {
             self.preferences.difficulty = difficulty;
@@ -236,10 +270,10 @@ impl Settings {
         if let Some(path) = &self.path {
             let result = serde_json::to_vec_pretty(&self.preferences)
                 .map_err(std::io::Error::other)
-                .and_then(|bytes| {
-                    let temp = path.with_extension("tmp");
-                    std::fs::write(&temp, bytes)?;
-                    std::fs::rename(temp, path)
+                .and_then(|bytes| write_replacing(path, &bytes))
+                .and_then(|()| match &self.preferences.art_pack {
+                    Some(id) => write_replacing(&art_pack_path(path), format!("{id}\n").as_bytes()),
+                    None => Ok(()),
                 });
             if let Err(error) = result {
                 self.notice =
@@ -247,6 +281,19 @@ impl Settings {
             }
         }
     }
+}
+
+/// The file beside the settings file that holds the art pack choice:
+/// `cytoville-settings.art-pack` next to `cytoville-settings.json`.
+fn art_pack_path(settings: &Path) -> PathBuf {
+    settings.with_extension("art-pack")
+}
+
+/// Write `bytes` to `path` through a temporary file, so a crash never leaves half a file.
+fn write_replacing(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let temp = path.with_extension("tmp");
+    std::fs::write(&temp, bytes)?;
+    std::fs::rename(temp, path)
 }
 
 pub fn poll_research(mut settings: ResMut<Settings>, mut session: ResMut<Session>) {
@@ -425,6 +472,8 @@ pub fn draw(root: &mut ChildSpawnerCommands, settings: &Settings, session: &Sess
                 let resolution = ["Maximised desktop", "1280 × 720", "1440 × 900"][p.resolution];
                 body.spawn(button(Click::Preference(Preference::Resolution),!p.fullscreen)).with_child(text(format!("Window resolution: {resolution}"),18.,ink));
                 body.spawn(text("Fullscreen uses the desktop resolution. Window sizes follow your display scaling.",16.,ink));
+                body.spawn(button(Click::Preference(Preference::ArtPack),true)).with_child(text(format!("Art pack: {}",crate::art::current_name()),18.,ink));
+                body.spawn(text("Switches the painted city, cells and icons like a texture pack. F7 cycles while playing.",16.,ink));
             },
             Tab::Game => {
                 body.spawn(text("Next game",22.,mint));
@@ -496,5 +545,52 @@ mod tests {
         assert!(!loaded.rival.inject_weevil);
         assert_eq!(loaded.rival.capability, 0);
         assert_eq!(loaded.rival.name.as_deref(), Some("Ada"));
+    }
+    /// The settings file as a build without art packs reads it: the same fields, unknown ones denied.
+    #[derive(Default, Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct BeforeArtPacks {
+        difficulty: usize,
+        rival: cytoville_runtime::RivalSettings,
+        high_contrast: bool,
+        reduced_motion: bool,
+        music: bool,
+        vsync: bool,
+        fullscreen: bool,
+        decorated: bool,
+        resolution: usize,
+        frame_queue: u32,
+    }
+    #[test]
+    fn the_art_pack_choice_is_kept_beside_the_settings_file() {
+        let dir = std::env::temp_dir().join(format!("cytoville-settings-art-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let mut settings = Settings::load(path.clone());
+        settings.preferences.music = false;
+        settings.preferences.art_pack = Some("papercut_iso".into());
+        settings.persist();
+        // an older build still reads every setting after a pack was switched
+        let bytes = std::fs::read(&path).unwrap();
+        let before: BeforeArtPacks = serde_json::from_slice(&bytes).expect("older builds read the settings file");
+        assert!(!before.music);
+        assert_eq!(std::fs::read_to_string(dir.join("settings.art-pack")).unwrap(), "papercut_iso\n");
+        let loaded = Settings::load(path.clone());
+        assert_eq!(loaded.preferences.art_pack.as_deref(), Some("papercut_iso"));
+        assert!(!loaded.preferences.music);
+        assert!(loaded.notice.is_empty());
+        // a stored name that is far too long is ignored; the other settings stay
+        std::fs::write(dir.join("settings.art-pack"), "x".repeat(300)).unwrap();
+        let loaded = Settings::load(path.clone());
+        assert_eq!(loaded.preferences.art_pack, None);
+        assert!(!loaded.preferences.music);
+        assert!(!loaded.notice.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn the_art_pack_control_is_in_the_video_tab() {
+        let settings = Settings { tab: Tab::Video, ..Default::default() };
+        assert!(settings.options().contains(&Preference::ArtPack));
     }
 }

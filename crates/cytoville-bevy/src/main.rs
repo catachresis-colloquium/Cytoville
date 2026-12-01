@@ -135,6 +135,18 @@ fn main() {
         user_settings.preferences.frame_queue = 1;
     }
     let preferred_difficulty = user_settings.preferences.difficulty;
+    // Art pack: `--art-pack <id|path|off>`, else the saved choice. CYTOVILLE_ART set by a script
+    // (screenshots, tests) wins over the saved choice so its pictures stay reproducible.
+    let art_wanted = arg("--art-pack").or_else(|| {
+        std::env::var_os("CYTOVILLE_ART").is_none().then(|| user_settings.preferences.art_pack.clone()).flatten()
+    });
+    let mut art_notice = String::new();
+    if let Some(wanted) = art_wanted {
+        match art::resolve(&wanted, &art::available()) {
+            Some(pack) => art::launch(&pack),
+            None => art_notice = format!("Art pack '{wanted}' was not found; using the default art."),
+        }
+    }
     let seed = arg("--seed").and_then(|s| s.parse().ok()).unwrap_or(7);
     let mut content = Content::builtin();
     if let Some(path) = arg("--package") {
@@ -153,7 +165,7 @@ fn main() {
     )
     .expect("new game");
     let mut network = None;
-    let mut message = String::new();
+    let mut message = art_notice;
     if args
         .iter()
         .any(|s| ["--host", "--join", "--resume", "--resume-file"].contains(&s.as_str()))
@@ -653,6 +665,12 @@ fn keyboard(
         s.message = save(&s).map(|_| "Saved".into()).unwrap_or_else(|e| e);
         s.dirty = true;
     }
+    if keys.just_pressed(KeyCode::F7) {
+        let back = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+        s.message = settings.cycle_art_pack(!back);
+        art::refresh();
+        s.dirty = true;
+    }
     if keys.just_pressed(KeyCode::F9) && s.network.is_none() {
         if let Err(e) = load(&mut s) {
             s.message = e;
@@ -816,7 +834,7 @@ fn render(
                 map.spawn((Pickable::IGNORE,Node{position_type:PositionType::Absolute,left:Val::Px(12.0),top:Val::Px(10.0),..default()})).with_child((Pickable::IGNORE,text("THE BIOFILM METROPOLIS",18.0,ui_mint)));
                 for id in &c.location_order {
                     let l = &c.locations[id];
-                    let p = city::position(id,c);
+                    let p = city::plate(id,c);
                     let landmark = city::destination(id,c);
                     let cost = rules::travel_cost(c,a,id).unwrap_or(0);
                     // The illustration is a real input surface, not just decoration.
@@ -824,7 +842,7 @@ fn render(
                     map.spawn(button(Click::Game(GameCommand::Travel{location:id.clone()}),true))
                         .insert((city::Landmark,Node{position_type:PositionType::Absolute,left:Val::Percent(landmark.x-7.),top:Val::Percent(landmark.y-5.),width:Val::Percent(14.),height:Val::Percent(10.),border:UiRect::all(Val::Px(2.)),border_radius:BorderRadius::MAX,..default()},BackgroundColor(Color::NONE),BorderColor::all(Color::NONE)));
                     map.spawn(button(Click::Game(GameCommand::Travel{location:id.clone()}),true))
-                        .insert((Node{position_type:PositionType::Absolute,left:Val::Percent(p.x),top:Val::Percent(p.y),padding:UiRect::all(Val::Px(8.0)),width:Val::Percent(23.0),border_radius:BorderRadius::all(Val::Px(8.0)),..default()},BackgroundColor(if art::get(&art::building(id)).is_some(){if a.location==*id{Color::srgba(0.10,0.29,0.27,0.62)}else{Color::srgba(0.04,0.12,0.16,0.50)}}else if a.location==*id{Color::srgba(0.10,0.29,0.27,0.94)}else{Color::srgba(0.04,0.12,0.16,0.88)})))
+                        .insert((Node{position_type:PositionType::Absolute,left:Val::Percent(p.x),top:Val::Percent(p.y),padding:UiRect::all(Val::Px(8.0)),width:Val::Percent(city::PLATE_W),border_radius:BorderRadius::all(Val::Px(8.0)),..default()},BackgroundColor(if art::get(&art::building(id)).is_some(){if a.location==*id{Color::srgba(0.10,0.29,0.27,0.62)}else{Color::srgba(0.04,0.12,0.16,0.50)}}else if a.location==*id{Color::srgba(0.10,0.29,0.27,0.94)}else{Color::srgba(0.04,0.12,0.16,0.88)})))
                         .with_child(text(format!("{}{}\n{}",if a.location==*id{"◉ "}else{""},l.short,if a.location==*id{"You are here".into()}else if cost>a.atp{format!("Needs {cost} ATP · have {}",a.atp)}else{format!("{cost} ATP")}),14.0,if a.location==*id{ui_mint}else{ui_ink}));
                 }
                 for (actor,handle,label,color) in [(seat,portrait.clone(),"YOU",ui_mint),(1-seat,rival.clone(),"RIVAL",Color::srgb(1.,0.66,0.48))] {

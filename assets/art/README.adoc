@@ -52,6 +52,9 @@ Every field is optional; the game has built-in defaults and reads the file again
 * `nodes`: where each district's node stands (icon, name plate, roads, travelling cells), `{ "id": [x, y] }` in percent of the map. An isometric layout uses it to put every node on its building's front base, so each road ends at a building.
 * `roads`: `grid` (default false) draws the roads on the isometric ground: curves that leave and arrive along the two ground axes (2:1 slopes), stroked with ground-plane circles so they foreshorten, with kerbs and dashed centre lines. `under` draws them beneath the buildings (a road behind a building is hidden); `width` is half the road's width on the ground in map pixels (default 8); `handle` how loosely the curve swings (0.2 tight, 0.5 loose, default 0.36).
   `routes` gives finished roads, `"a|b": [[x, y], ...]` in map pixels (a layout planner routes them around the buildings' footprints along the ground lattice); a road without a route uses the curve.
+  The travelling cells follow the roads as drawn (a route, the ground curve, or the flat curve): to a district with no road of its own they go road by road along the shortest way, and straight only when no road leads there.
+* `plates_side` (default false): stand each district's name plate *beside* its node instead of below it, so it does not cover the building above or below. The plate goes to the left or right of the node icon (towards the nearer map edge; to the other side when it only fits there), vertically centred on the node. When neither side is free of other icons and plates, it falls back to below the node (the old place) or, failing that, above it; if nothing is free, it takes the nearer side. The plate is always kept inside the map. Off, plates stay where they always were.
+* `plates`: per district, where its name plate sits, `{ "id": { "dx": 4, "dy": -3.5, "align": "left" } }`. `dx`/`dy` go from the node to the plate's anchor in percent of the map (`dy` is the plate's top edge; negative is up); `align` (`left`, `right`, `center`) says which part of the plate stands on the anchor's `x` (`right`: the plate reaches left from it). Every field is optional: a missing one keeps the value of the current placement (below the node, or beside it with `plates_side`). A moved plate is kept inside the map. Plates are 23% of the map wide and about 7% tall.
 * `buildings.<id>`: `w` is the building's width in map pixels, `dx`/`dy` move it from its node (negative `dy` = up). Without `w` a per-building default is used.
 * `all`: the same fields, applied to every building before its own entry (a shared `w`, anchor).
 * `buildings.<id>.x`, `y`: absolute map position of the building's anchor point (overrides the node plus `dx`/`dy`). `ax`, `ay` (0 to 1, default 0.5) say which point of the picture sits there, so a building can be anchored by the middle of its footprint. `z`: draw order, lower first (default: by id order), so buildings can overlap in depth.
@@ -65,6 +68,33 @@ Every field is optional; the game has built-in defaults and reads the file again
   turns painted art off. Otherwise the first existing `assets/art` next to the
   working directory, the executable or the source tree is used.
 * Unit tests never read this folder unless `CYTOVILLE_ART` is set.
+
+== Art packs (switching while playing)
+
+A folder laid out like this one, with a `pack.json` beside its `layout.json`, is an
+art pack: a complete set that can be switched to while the game runs, like a texture pack.
+
+* Packs are the folders of `CYTOVILLE_ART_PACKS`; without it, the folder that holds
+  `CYTOVILLE_ART` (so `CYTOVILLE_ART=packs/darkfield` can cycle to `packs/papercut`);
+  otherwise the first existing `assets/art-packs` beside `assets/art`.
+* *F7* switches to the next pack and *Shift+F7* to the previous one; the order is a
+  folder given by path with `--art-pack` (when it is not one of the packs), then the
+  packs by folder name, then the default art (`CYTOVILLE_ART`, else `assets/art`, when
+  it is not one of them), then the code-drawn art. The *Video* tab of Settings has the
+  same control.
+  The pictures change within a second; nothing of the previous pack is kept.
+* The choice (the folder name, or the path for a folder outside the packs) is saved in a
+  file of its own beside the settings file, `cytoville-settings.art-pack`, and used at the
+  next start. It is not in `cytoville-settings.json`, so a build without art packs still
+  reads that file. `--art-pack <folder name | path | off>` chooses at launch. When
+  `CYTOVILLE_ART` is set, the saved choice is ignored (scripted screenshots stay reproducible);
+  `--art-pack` still applies.
+* `pack.json` needs only `name` (shown in the game); other fields (`look`, `version`,
+  seeds, provenance) are for people and tools and are ignored by the game. A folder whose
+  `pack.json` cannot be read is not offered.
+* A pack should be complete: a missing file falls back to the code-drawn element, and a
+  missing `layout.json` puts the buildings at the defaults, not where the reference pack
+  placed them.
 * The art is read from disk at run time and is not embedded in the binary, so a
   packaged build must ship this folder beside it.
 
