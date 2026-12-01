@@ -12,3 +12,5 @@ enaction-time.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 native-tls = "0.2"
+# Decodes the painted art in assets/art/; already built for Bevy's image support.
+png = "0.18"

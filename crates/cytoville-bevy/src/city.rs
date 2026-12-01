@@ -9,9 +9,20 @@ use cytoville_core::Content;
 
 const W: usize = 1024;
 const H: usize = 900;
+/// Side, in canvas pixels, of a painted district icon.
+const DISTRICT_ICON: usize = 120;
 type Rgba = [u8; 4];
 
+/// A node position the layout file sets (percent of the map), if any.
+fn placed(id: &str) -> Option<Vec2> {
+    crate::art::layout().nodes.get(id).map(|n| Vec2::new(n[0], n[1]))
+}
+
 pub fn position(id: &str, content: &Content) -> Vec2 {
+    if let Some(node) = placed(id) {
+        // the name plate keeps its usual place relative to the node
+        return node - if id == "home" { Vec2::new(6., -5.5) } else { Vec2::new(11.5, -5.5) };
+    }
     let (x, y) = match id {
         "home" => (38., 40.),
         "university" => (3., 28.),
@@ -33,11 +44,66 @@ pub fn position(id: &str, content: &Content) -> Vec2 {
 }
 
 pub fn destination(id: &str, content: &Content) -> Vec2 {
+    if let Some(node) = placed(id) {
+        return node;
+    }
     // Keep the central cell illustration clear of the registry's two-line card.
     if id == "home" {
         return Vec2::new(44., 34.5);
     }
     position(id, content) + Vec2::new(11.5, -5.5)
+}
+
+/// Points along a polyline, `step` pixels apart (the corners included).
+fn resample(points: &[Vec2], step: f32) -> Vec<Vec2> {
+    let mut out = Vec::new();
+    for pair in points.windows(2) {
+        let length = pair[0].distance(pair[1]);
+        let n = (length / step).ceil().max(1.) as usize;
+        for k in 0..n {
+            out.push(pair[0].lerp(pair[1], k as f32 / n as f32));
+        }
+    }
+    if let Some(last) = points.last() {
+        out.push(*last);
+    }
+    out
+}
+
+/// A cubic Bezier as a polyline.
+fn curve_points(p: [Vec2; 4]) -> Vec<Vec2> {
+    (0..=48)
+        .map(|i| {
+            let t = i as f32 / 48.;
+            let u = 1. - t;
+            p[0] * (u * u * u) + p[1] * (3. * u * u * t) + p[2] * (3. * u * t * t) + p[3] * (t * t * t)
+        })
+        .collect()
+}
+
+/// The two ground axes of the isometric projection, as unit screen directions (2:1 slopes), and
+/// their opposites. Roads leave and arrive along these so they read as lying on the grid.
+fn ground_axes() -> [Vec2; 4] {
+    let u = Vec2::new(2., 1.).normalize();
+    let v = Vec2::new(-2., 1.).normalize();
+    [u, -u, v, -v]
+}
+
+/// A road between two points as a cubic Bezier whose end tangents are ground axes: the two axes
+/// nearest the chord are used, one to leave and the other to arrive; the sign of `bend` picks which
+/// way round, so neighbouring roads can swing opposite ways.
+pub fn road_curve(from: Vec2, to: Vec2, bend: f32, handle: f32) -> [Vec2; 4] {
+    let chord = to - from;
+    let length = chord.length();
+    if length < 1. {
+        return [from; 4];
+    }
+    let dir = chord / length;
+    let mut axes = ground_axes();
+    axes.sort_by(|a, b| b.dot(dir).total_cmp(&a.dot(dir)));
+    let (start, end) = if bend >= 0. { (axes[0], axes[1]) } else { (axes[1], axes[0]) };
+    let h = length * handle;
+    [from, from + start * h, to - end * h, to]
 }
 
 fn pigment(hex: &str) -> Rgba {
@@ -93,6 +159,29 @@ impl Canvas {
             let point = from * (1. - t).powi(2) + control * 2. * t * (1. - t) + to * t * t;
             self.line(last, point, width, color);
             last = point;
+        }
+    }
+    /// Roads lying on the isometric ground. A ground circle is a 2:1 ellipse on screen, so
+    /// stamping one along each polyline gives a ribbon that foreshortens like a real road. Kerbs,
+    /// then surface, then centre dashes, each for all roads at once so junctions merge cleanly.
+    fn ground_roads(&mut self, roads: &[Vec<Vec2>], half: f32) {
+        let lines: Vec<Vec<Vec2>> = roads.iter().map(|r| resample(r, 1.2)).collect();
+        for (r, color) in [(half + 1.8, [64, 150, 140, 255]), (half, [20, 42, 50, 255])] {
+            for line in &lines {
+                for p in line {
+                    self.ellipse(*p, Vec2::new(r, r * 0.5), color, false);
+                }
+            }
+        }
+        for line in &lines {
+            let (mut walked, mut last) = (0., line.first().copied().unwrap_or(Vec2::ZERO));
+            for q in line.iter().skip(1) {
+                walked += last.distance(*q);
+                last = *q;
+                if (walked / 10.) as i32 % 2 == 0 {
+                    self.ellipse(*q, Vec2::new(1.6, 0.8), [150, 205, 195, 210], false);
+                }
+            }
         }
     }
     fn icon(&mut self, id: &str, at: Vec2, color: Rgba) {
@@ -210,14 +299,29 @@ impl Artwork {
                 let l = &c.locations[id];
                 format!("{id}:{}:{}:{};", l.x, l.y, l.color)
             })
-            .collect::<String>();
+            .collect::<String>()
+            // Painted art added, changed or removed while the game runs.
+            + &format!("art{}", crate::art::generation());
         if self.key == key
             && let Some(handle) = &self.handle
         {
             return handle.clone();
         }
         let mut canvas = Canvas(vec![0; W * H * 4]);
+        // A painted backdrop (`assets/art/city/backdrop.png`) replaces the
+        // code-drawn water; roads and district markers are still drawn on top,
+        // so it should be empty ground with no buildings of its own.
+        let backdrop = crate::art::get(crate::art::BACKDROP);
+        if let Some(picture) = &backdrop {
+            let fill = picture.cover(W, H);
+            for (to, from) in canvas.0.chunks_exact_mut(4).zip(fill.rgba.chunks_exact(4)) {
+                to.copy_from_slice(&[from[0], from[1], from[2], 255]);
+            }
+        }
         for y in 0..H {
+            if backdrop.is_some() {
+                break;
+            }
             for x in 0..W {
                 let wave = ((x as f32 * 0.013).sin() * (y as f32 * 0.008).cos() + 1.) * 2.;
                 let glow = (1.
@@ -235,6 +339,9 @@ impl Artwork {
         }
         // Fixed-seed particulate field; no random work per frame.
         for i in 0..130 {
+            if backdrop.is_some() {
+                break;
+            }
             let p = Vec2::new(((i * 317 + 71) % W) as f32, ((i * 197 + 43) % H) as f32);
             canvas.ellipse(
                 p,
@@ -244,6 +351,10 @@ impl Artwork {
             );
         }
         let point = |id: &str| destination(id, c) * Vec2::new(W as f32, H as f32) / 100.;
+        // Scenery: painted buildings (`assets/art/buildings/<id>.png`) sit on the map BEHIND the
+        // roads, each at its own size (`layout.json` or the built-in defaults), so the city has a
+        // skyline while the graph on top stays one consistent size.
+        let layout = crate::art::layout();
         let roads = [
             ("university", "home", 40.),
             ("home", "boutique", -40.),
@@ -262,11 +373,57 @@ impl Artwork {
             ("rift", "diner", -20.),
             ("security", "solar", 30.),
         ];
-        for (a, b, bend) in roads {
-            if c.locations.contains_key(a) && c.locations.contains_key(b) {
-                canvas.path(point(a), point(b), bend, 5., [28, 68, 70, 255]);
-                canvas.path(point(a), point(b), bend, 1.1, [57, 111, 106, 255]);
+        let road_style = &layout.roads;
+        let draw_roads = |canvas: &mut Canvas| {
+            let links: Vec<_> = roads
+                .iter()
+                .filter(|(a, b, _)| c.locations.contains_key(*a) && c.locations.contains_key(*b))
+                .collect();
+            if road_style.grid {
+                let lines: Vec<Vec<Vec2>> = links
+                    .iter()
+                    .map(|(a, b, bend)| match road_style.routes.get(&format!("{a}|{b}")) {
+                        Some(route) if route.len() >= 2 => route.iter().map(|p| Vec2::new(p[0], p[1])).collect(),
+                        _ => curve_points(road_curve(point(a), point(b), *bend, road_style.handle)),
+                    })
+                    .collect();
+                canvas.ground_roads(&lines, road_style.width);
+            } else {
+                for (a, b, bend) in links {
+                    canvas.path(point(a), point(b), *bend, 5., [28, 68, 70, 255]);
+                    canvas.path(point(a), point(b), *bend, 1.1, [57, 111, 106, 255]);
+                }
             }
+        };
+        if road_style.under {
+            draw_roads(&mut canvas);
+        }
+        let mut scenery = Vec::new();
+        for (order, id) in c.location_order.iter().enumerate() {
+            if let Some(picture) = crate::art::get(&crate::art::building(id)) {
+                scenery.push((layout.building(id), order, point(id), picture));
+            }
+        }
+        // back to front: `z` first (an isometric city sorts by ground depth), then the location order
+        scenery.sort_by_key(|(spec, order, _, _)| (spec.z, *order));
+        for (spec, _, node, picture) in &scenery {
+            let w = spec.w as usize;
+            let sprite = picture.square(w);
+            let at = match (spec.x, spec.y) {
+                (Some(x), Some(y)) => Vec2::new(x, y),
+                _ => *node + Vec2::new(spec.dx, spec.dy),
+            };
+            crate::art::over(
+                &mut canvas.0,
+                W,
+                H,
+                &sprite,
+                (at.x - spec.ax * w as f32) as i32,
+                (at.y - spec.ay * w as f32) as i32,
+            );
+        }
+        if !road_style.under {
+            draw_roads(&mut canvas);
         }
         for id in &c.location_order {
             let p = point(id);
@@ -277,6 +434,38 @@ impl Artwork {
                 [color[0], color[1], color[2], 15],
                 false,
             );
+            // A painted district (`assets/art/districts/<id>.png`). With a painted building behind
+            // it, it is a small node icon on a dark plate; on its own it replaces the node as before.
+            if let Some(picture) = crate::art::get(&crate::art::district(id)) {
+                if crate::art::get(&crate::art::building(id)).is_some() {
+                    let size = layout.node_icon as usize;
+                    let icon = picture.square(size).with_opacity(layout.icon_opacity);
+                    let half = (size / 2) as i32;
+                    // A dark plate under the icon (painted node icons carry their own ring).
+                    let r = Vec2::splat(size as f32 / 2. + 3.);
+                    canvas.ellipse(p, r, [10, 24, 30, (layout.plate_opacity.clamp(0., 1.) * 255.) as u8], false);
+                    crate::art::over(
+                        &mut canvas.0,
+                        W,
+                        H,
+                        &icon,
+                        p.x as i32 - half,
+                        p.y as i32 - half,
+                    );
+                } else {
+                    let icon = picture.square(DISTRICT_ICON);
+                    let half = (DISTRICT_ICON / 2) as i32;
+                    crate::art::over(
+                        &mut canvas.0,
+                        W,
+                        H,
+                        &icon,
+                        p.x as i32 - half,
+                        p.y as i32 - half - 6,
+                    );
+                }
+                continue;
+            }
             canvas.ellipse(p, Vec2::new(50., 37.), [12, 32, 39, 255], false);
             canvas.ellipse(
                 p,
@@ -285,6 +474,28 @@ impl Artwork {
                 true,
             );
             canvas.icon(id, p, color);
+        }
+        // Layout debugging (`layout.json` `debug.show`): each building's planned base and its node, drawn last.
+        if layout.debug.show {
+            for (shapes, color) in [(&layout.debug.model, [64, 220, 255, 255]), (&layout.debug.bases, [255, 64, 210, 255])] {
+                for (id, corners) in shapes {
+                    if !c.locations.contains_key(id) {
+                        continue;
+                    }
+                    for k in 0..corners.len() {
+                        let (a, b) = (corners[k], corners[(k + 1) % corners.len()]);
+                        canvas.line(Vec2::new(a[0], a[1]), Vec2::new(b[0], b[1]), 1.3, color);
+                    }
+                }
+            }
+            for id in layout.debug.bases.keys() {
+                if !c.locations.contains_key(id) {
+                    continue;
+                }
+                let p = point(id);
+                canvas.line(p - Vec2::new(5., 0.), p + Vec2::new(5., 0.), 1.0, [255, 230, 64, 255]);
+                canvas.line(p - Vec2::new(0., 5.), p + Vec2::new(0., 5.), 1.0, [255, 230, 64, 255]);
+            }
         }
         let handle = images.add(Image::new(
             Extent3d {
@@ -389,6 +600,22 @@ pub fn animate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roads_leave_and_arrive_along_the_ground_axes() {
+        for (from, to, bend) in [
+            (Vec2::new(100., 100.), Vec2::new(500., 110.), 20.),
+            (Vec2::new(100., 100.), Vec2::new(500., 110.), -20.),
+            (Vec2::new(300., 80.), Vec2::new(330., 600.), 5.),
+        ] {
+            let c = road_curve(from, to, bend, 0.36);
+            assert_eq!((c[0], c[3]), (from, to));
+            for tangent in [c[1] - c[0], c[3] - c[2]] {
+                let slope = (tangent.y / tangent.x).abs();
+                assert!((slope - 0.5).abs() < 1e-3, "tangent {tangent} is off the grid");
+            }
+        }
+    }
 
     #[test]
     fn travel_survives_a_hitch_and_finishes_without_overshoot() {

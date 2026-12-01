@@ -9,6 +9,7 @@ use cytoville_core::{Command as GameCommand, Content, actions, rules, turn};
 use cytoville_runtime::Runtime;
 use enaction_time::FixedStep;
 use std::{path::PathBuf, time::Instant};
+mod art;
 mod city;
 mod performance;
 mod portrait;
@@ -227,6 +228,7 @@ fn main() {
         .insert_resource(ClearColor(BG))
         .init_resource::<portrait::Cache>()
         .init_resource::<city::Artwork>()
+        .init_resource::<art::Icons>()
         .init_resource::<city::Motion>()
         .insert_resource(user_settings)
         .insert_resource(Session {
@@ -268,6 +270,7 @@ fn main() {
         .add_systems(
             Update,
             (
+                art_watch,
                 keyboard,
                 network_updates,
                 settings::apply,
@@ -700,6 +703,19 @@ fn network_updates(mut s: ResMut<Session>) {
         }
     }
 }
+/// Painted art can be added, replaced or removed while the game runs (the
+/// pictures may still be being generated): look about once a second and redraw
+/// when something changed.
+fn art_watch(time: Res<Time>, mut since: Local<f32>, mut s: ResMut<Session>) {
+    *since += time.delta_secs();
+    if *since < 1.0 {
+        return;
+    }
+    *since = 0.0;
+    if art::refresh() {
+        s.dirty = true;
+    }
+}
 fn render(
     mut commands: Commands,
     mut s: ResMut<Session>,
@@ -707,6 +723,7 @@ fn render(
     mut images: ResMut<Assets<Image>>,
     mut portraits: ResMut<portrait::Cache>,
     mut artwork: ResMut<city::Artwork>,
+    mut icons: ResMut<art::Icons>,
     settings: Res<settings::Settings>,
 ) {
     if !s.dirty {
@@ -766,6 +783,14 @@ fn render(
         &mut images,
     );
     let city_image = (!s.menu).then(|| artwork.get(c, &mut images));
+    // Painted organelle icons (`assets/art/organelles/<id>.png`), if any.
+    let organelle_icons: Vec<(String, Handle<Image>)> = if s.inspect {
+        a.organelles.iter().filter_map(|id| icons.get(&art::organelle(id), 64, &mut images).map(|h| (id.clone(), h))).collect()
+    } else {
+        Vec::new()
+    };
+    let lay = art::layout();
+    let (mk, pt) = (lay.marker as f32, lay.portrait as f32);
     commands.spawn((Screen,Node{width:Val::Percent(100.0),height:Val::Percent(100.0),padding:UiRect::all(Val::Px(24.0)),..column()},BackgroundColor(ui_bg))).with_children(|root|{
         root.spawn(Node{align_items:AlignItems::Center,justify_content:JustifyContent::SpaceBetween,..default()}).with_children(|head|{head.spawn(text("CYTOVILLE",32.0,ui_mint));head.spawn(text("ONE CELL. ONE LIFETIME. A WHOLE CITY.",15.0,ui_ink));head.spawn(button(Click::Settings,true)).with_child(text("Settings",15.0,ui_mint));if !s.menu{head.spawn(button(Click::Menu,true)).with_child(text("Menu",15.0,ui_ink));head.spawn(button(Click::Save,s.network.is_none())).with_child(text("Save · F5",15.0,ui_ink));}});
 
@@ -799,20 +824,20 @@ fn render(
                     map.spawn(button(Click::Game(GameCommand::Travel{location:id.clone()}),true))
                         .insert((city::Landmark,Node{position_type:PositionType::Absolute,left:Val::Percent(landmark.x-7.),top:Val::Percent(landmark.y-5.),width:Val::Percent(14.),height:Val::Percent(10.),border:UiRect::all(Val::Px(2.)),border_radius:BorderRadius::MAX,..default()},BackgroundColor(Color::NONE),BorderColor::all(Color::NONE)));
                     map.spawn(button(Click::Game(GameCommand::Travel{location:id.clone()}),true))
-                        .insert((Node{position_type:PositionType::Absolute,left:Val::Percent(p.x),top:Val::Percent(p.y),padding:UiRect::all(Val::Px(8.0)),width:Val::Percent(23.0),border_radius:BorderRadius::all(Val::Px(8.0)),..default()},BackgroundColor(if a.location==*id{Color::srgba(0.10,0.29,0.27,0.94)}else{Color::srgba(0.04,0.12,0.16,0.88)})))
+                        .insert((Node{position_type:PositionType::Absolute,left:Val::Percent(p.x),top:Val::Percent(p.y),padding:UiRect::all(Val::Px(8.0)),width:Val::Percent(23.0),border_radius:BorderRadius::all(Val::Px(8.0)),..default()},BackgroundColor(if art::get(&art::building(id)).is_some(){if a.location==*id{Color::srgba(0.10,0.29,0.27,0.62)}else{Color::srgba(0.04,0.12,0.16,0.50)}}else if a.location==*id{Color::srgba(0.10,0.29,0.27,0.94)}else{Color::srgba(0.04,0.12,0.16,0.88)})))
                         .with_child(text(format!("{}{}\n{}",if a.location==*id{"◉ "}else{""},l.short,if a.location==*id{"You are here".into()}else if cost>a.atp{format!("Needs {cost} ATP · have {}",a.atp)}else{format!("{cost} ATP")}),14.0,if a.location==*id{ui_mint}else{ui_ink}));
                 }
                 for (actor,handle,label,color) in [(seat,portrait.clone(),"YOU",ui_mint),(1-seat,rival.clone(),"RIVAL",Color::srgb(1.,0.66,0.48))] {
                     map.spawn((Pickable::IGNORE,city::CellMarker(actor),UiTransform::default(),Node{position_type:PositionType::Absolute,width:Val::Percent(100.),height:Val::Percent(100.),..default()})).with_children(|marker|{
-                        marker.spawn((Pickable::IGNORE,CellPulse,UiTransform::default(),ImageNode::new(handle),Node{position_type:PositionType::Absolute,left:Val::Px(-24.),top:Val::Px(-24.),width:Val::Px(48.),height:Val::Px(48.),..default()}));
-                        marker.spawn((Pickable::IGNORE,Node{position_type:PositionType::Absolute,left:Val::Px(-21.),top:Val::Px(20.),padding:UiRect::axes(Val::Px(4.),Val::Px(2.)),border_radius:BorderRadius::all(Val::Px(4.)),..default()},BackgroundColor(ui_bg))).with_child((Pickable::IGNORE,text(label,10.,color)));
+                        marker.spawn((Pickable::IGNORE,CellPulse,UiTransform::default(),ImageNode::new(handle),Node{position_type:PositionType::Absolute,left:Val::Px(-mk/2.),top:Val::Px(-mk/2.),width:Val::Px(mk),height:Val::Px(mk),..default()}));
+                        marker.spawn((Pickable::IGNORE,Node{position_type:PositionType::Absolute,left:Val::Px(-(mk/2.-3.)),top:Val::Px(mk/2.-4.),padding:UiRect::axes(Val::Px(4.),Val::Px(2.)),border_radius:BorderRadius::all(Val::Px(4.)),..default()},BackgroundColor(ui_bg))).with_child((Pickable::IGNORE,text(label,10.,color)));
                     });
                 }
-                map.spawn((CellPulse,UiTransform::default(),ImageNode::new(portrait.clone()),Node{position_type:PositionType::Absolute,left:Val::Px(8.0),bottom:Val::Px(4.0),width:Val::Px(130.0),height:Val::Px(130.0),..default()}));
-                map.spawn(Node{position_type:PositionType::Absolute,left:Val::Px(145.0),right:Val::Px(12.0),bottom:Val::Px(18.0),..column()}).with_children(|info|{info.spawn(text(format!("{} · {}",c.specimens[&a.specimen].name,g.looks[seat].pattern),15.0,ui_ink));info.spawn(text(format!("{} organelles · {} stored meals · {}",a.organelles.len(),a.storage_stock,a.phase),14.0,ui_ink));info.spawn(text(if s.map_message.is_empty(){"Click a district picture or name; choose an action on the right."}else{&s.map_message},13.0,ui_mint));});
+                map.spawn((CellPulse,UiTransform::default(),ImageNode::new(portrait.clone()),Node{position_type:PositionType::Absolute,left:Val::Px(8.0),bottom:Val::Px(4.0),width:Val::Px(pt),height:Val::Px(pt),..default()}));
+                map.spawn(Node{position_type:PositionType::Absolute,left:Val::Px(pt+15.0),right:Val::Px(12.0),bottom:Val::Px(18.0),..column()}).with_children(|info|{info.spawn(text(format!("{} · {}",c.specimens[&a.specimen].name,g.looks[seat].pattern),15.0,ui_ink));info.spawn(text(format!("{} organelles · {} stored meals · {}",a.organelles.len(),a.storage_stock,a.phase),14.0,ui_ink));info.spawn(text(if s.map_message.is_empty(){"Click a district picture or name; choose an action on the right."}else{&s.map_message},13.0,ui_mint));});
             });
             body.spawn((Node{width:Val::Percent(44.0),padding:UiRect::all(Val::Px(14.0)),..column()},BackgroundColor(ui_panel))).with_children(|panel|{
-                if s.inspect{panel.spawn(text("EXPRESSED ORGANELLES",22.0,ui_mint));let page=s.page.min(a.organelles.len().div_ceil(4).saturating_sub(1));for id in a.organelles.iter().skip(page*4).take(4){let o=&c.organelles[id];panel.spawn(text(o.name.clone(),18.0,ui_mint));panel.spawn(text(format!("{} {}",o.effect,o.science),14.0,ui_ink));}panel.spawn(button(Click::Page((page+1)%a.organelles.len().div_ceil(4).max(1)),true)).with_child(text("Next organelles",15.0,ui_ink));panel.spawn(button(Click::Inspect,true)).with_child(text("Back to district",15.0,ui_ink));
+                if s.inspect{panel.spawn(text("EXPRESSED ORGANELLES",22.0,ui_mint));let page=s.page.min(a.organelles.len().div_ceil(4).saturating_sub(1));for id in a.organelles.iter().skip(page*4).take(4){let o=&c.organelles[id];if let Some(icon)=organelle_icons.iter().find(|(k,_)|k==id).map(|(_,h)|h.clone()){panel.spawn(Node{column_gap:Val::Px(10.0),align_items:AlignItems::Center,..default()}).with_children(|row|{row.spawn((Pickable::IGNORE,ImageNode::new(icon),Node{width:Val::Px(40.0),height:Val::Px(40.0),..default()}));row.spawn(text(o.name.clone(),18.0,ui_mint));});}else{panel.spawn(text(o.name.clone(),18.0,ui_mint));}panel.spawn(text(format!("{} {}",o.effect,o.science),14.0,ui_ink));}panel.spawn(button(Click::Page((page+1)%a.organelles.len().div_ceil(4).max(1)),true)).with_child(text("Next organelles",15.0,ui_ink));panel.spawn(button(Click::Inspect,true)).with_child(text("Back to district",15.0,ui_ink));
                 }else if let Some(event)=g.pending_event.as_ref().and_then(|id|c.events.iter().find(|e|e.id==*id)){
                     panel.spawn(text(event.title.clone(),22.0,ui_mint));panel.spawn(text(event.extra.get("prompt").and_then(|v|v.as_str()).unwrap_or("Encounter"),16.0,ui_ink));for choice in &event.choices{let lock=turn::choice_lock(a,choice);panel.spawn(button(Click::Game(GameCommand::Choose{id:choice.id.clone()}),lock.is_none())).with_child(text(format!("{}{}",choice.label,lock.map(|l|format!(" · {l}")).unwrap_or_default()),15.0,ui_ink));}
                 }else{
