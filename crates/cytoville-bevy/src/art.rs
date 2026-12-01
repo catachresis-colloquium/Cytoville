@@ -35,7 +35,7 @@ use serde::Deserialize;
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
-    io::BufReader,
+    io::{BufReader, Read},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     time::SystemTime,
@@ -129,6 +129,7 @@ impl Picture {
     /// Scale to fit inside `size` x `size`, keeping the aspect, centred on a
     /// transparent square.
     pub fn square(&self, size: usize) -> Picture {
+        let size = size.max(1);
         let scale = (size as f32 / self.w as f32).min(size as f32 / self.h as f32);
         let fw = ((self.w as f32 * scale).round() as usize).clamp(1, size);
         let fh = ((self.h as f32 * scale).round() as usize).clamp(1, size);
@@ -395,7 +396,67 @@ impl Default for Layout {
         }
     }
 }
+/// Safety limits for `layout.json`, far beyond any real layout. A value outside them would crash
+/// the map (a sprite 0 pixels wide), exhaust memory (one four billion wide) or stall it (roads and
+/// outlines are walked pixel by pixel, so a point at 1e38 never finishes): such a file is refused
+/// like a half-written one and the last good layout stays.
+const MAX_LAYOUT_BYTES: u64 = 4 << 20;
+/// Sprite, icon, marker and portrait sides, in pixels.
+const MAX_SIDE_LAYOUT: u32 = 4096;
+/// Map-pixel positions and offsets (the map is 1024 x 900).
+const MAX_MAP_PX: f32 = 4096.;
+/// Node and plate positions, in percent of the map.
+const MAX_PERCENT: f32 = 400.;
+/// Points in one route or outline, and the length of one route in map pixels.
+const MAX_POINTS: usize = 1024;
+const MAX_ROUTE_PX: f32 = 20_000.;
+
 impl Layout {
+    /// Why this layout cannot be drawn safely, if it cannot (see [`MAX_LAYOUT_BYTES`] and below).
+    pub fn check(&self) -> Result<(), String> {
+        let side = |what: &str, v: u32| {
+            (1..=MAX_SIDE_LAYOUT).contains(&v).then_some(()).ok_or(format!("{what}: {v} is not 1..={MAX_SIDE_LAYOUT}"))
+        };
+        let number = |what: &str, v: f32, max: f32| {
+            (v.is_finite() && v.abs() <= max).then_some(()).ok_or(format!("{what}: {v} is outside ±{max}"))
+        };
+        side("node_icon", self.node_icon)?;
+        side("marker", self.marker)?;
+        side("portrait", self.portrait)?;
+        number("icon_opacity", self.icon_opacity, 100.)?;
+        number("plate_opacity", self.plate_opacity, 100.)?;
+        for (id, p) in std::iter::once(("all", &self.all)).chain(self.buildings.iter().map(|(k, v)| (k.as_str(), v))) {
+            if let Some(w) = p.w {
+                side(id, w)?;
+            }
+            for v in [p.dx, p.dy, p.x, p.y].into_iter().flatten() {
+                number(id, v, MAX_MAP_PX)?;
+            }
+            for v in [p.ax, p.ay].into_iter().flatten() {
+                number(id, v, 4.)?;
+            }
+        }
+        for (id, node) in &self.nodes {
+            node.iter().try_for_each(|v| number(id, *v, MAX_PERCENT))?;
+        }
+        for (id, plate) in &self.plates {
+            [plate.dx, plate.dy].into_iter().flatten().try_for_each(|v| number(id, v, MAX_PERCENT))?;
+        }
+        number("roads.width", self.roads.width, 64.)?;
+        number("roads.handle", self.roads.handle, 4.)?;
+        for (id, points) in self.roads.routes.iter().chain(&self.debug.bases).chain(&self.debug.model) {
+            if points.len() > MAX_POINTS {
+                return Err(format!("{id}: more than {MAX_POINTS} points"));
+            }
+            points.iter().flatten().try_for_each(|v| number(id, *v, MAX_MAP_PX))?;
+        }
+        for (id, route) in &self.roads.routes {
+            let length: f32 = route.windows(2).map(|p| Vec2::from(p[0]).distance(Vec2::from(p[1]))).sum();
+            number(id, length, MAX_ROUTE_PX)?;
+        }
+        Ok(())
+    }
+
     /// The placement of one building with the defaults filled in.
     pub fn building(&self, id: &str) -> Resolved {
         let b = self.buildings.get(id).copied().unwrap_or_default();
@@ -496,10 +557,7 @@ impl Library {
         if stamp != self.layout_stamp {
             match (&stamp, &layout_path) {
                 (Some(_), Some(path)) => {
-                    if let Some(layout) = fs::read_to_string(path)
-                        .ok()
-                        .and_then(|t| serde_json::from_str::<Layout>(&t).ok())
-                    {
+                    if let Some(layout) = read_layout(path) {
                         self.layout = Arc::new(layout);
                         changed = true;
                     }
@@ -548,6 +606,18 @@ impl Library {
     pub fn get(&self, rel: &str) -> Option<Arc<Picture>> {
         self.entries.get(rel)?.picture.clone()
     }
+}
+
+/// `layout.json` when it is small enough, parses, and passes [`Layout::check`].
+fn read_layout(path: &Path) -> Option<Layout> {
+    let mut text = String::new();
+    fs::File::open(path).ok()?.take(MAX_LAYOUT_BYTES + 1).read_to_string(&mut text).ok()?;
+    if text.len() as u64 > MAX_LAYOUT_BYTES {
+        return None;
+    }
+    let layout: Layout = serde_json::from_str(&text).ok()?;
+    layout.check().ok()?;
+    Some(layout)
 }
 
 impl Default for Library {
@@ -1226,6 +1296,59 @@ mod tests {
         assert_eq!(with_launch(listed.clone(), None), listed);
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&elsewhere);
+    }
+
+    /// A `layout.json` that would crash the map (a zero-sized sprite panics in `square`), exhaust
+    /// memory (a sprite four billion pixels wide) or stall it (a road wider than the map, a route
+    /// or outline that runs off to 3e38, which `resample` and `Canvas::line` walk pixel by pixel)
+    /// is refused like a half-written file. So is a file far larger than any layout.
+    #[test]
+    fn a_layout_that_would_crash_or_stall_the_map_is_refused() {
+        for (k, bad) in [
+            r#"{"marker": 70, "node_icon": 0}"#,
+            r#"{"marker": 70, "all": {"w": 0}}"#,
+            r#"{"marker": 70, "buildings": {"gym": {"w": 4000000000}}}"#,
+            r#"{"marker": 0}"#,
+            r#"{"marker": 70, "roads": {"width": 1e9}}"#,
+            r#"{"marker": 70, "roads": {"grid": true, "routes": {"university|home": [[0, 0], [3e38, 0]]}}}"#,
+            r#"{"marker": 70, "nodes": {"home": [3e38, 5]}}"#,
+            r#"{"marker": 70, "debug": {"show": true, "bases": {"home": [[0, 0], [0, 3e38]]}}}"#,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = scratch(&format!("hostile-{k}"));
+            fs::write(dir.join("layout.json"), bad).unwrap();
+            let mut library = Library::default();
+            library.refresh_in(Some(&dir));
+            assert_eq!(library.layout.marker, 48, "accepted {bad}");
+            let _ = fs::remove_dir_all(&dir);
+        }
+        let dir = scratch("hostile-big");
+        let mut big = br#"{"marker": 70}"#.to_vec();
+        big.resize(5 << 20, b' ');
+        fs::write(dir.join("layout.json"), &big).unwrap();
+        let mut library = Library::default();
+        library.refresh_in(Some(&dir));
+        assert_eq!(library.layout.marker, 48, "read a 5 MiB layout");
+        // the shapes real packs use are still read
+        fs::write(
+            dir.join("layout.json"),
+            br#"{"node_icon": 84, "marker": 80, "portrait": 190, "icon_opacity": 0.6, "plate_opacity": 0.4,
+                "roads": {"grid": true, "under": true, "width": 8, "handle": 0.26,
+                          "routes": {"university|home": [[148.5, 176.4], [300, 250], [534.6, 398.3]]}},
+                "all": {"w": 323, "ax": 0.5, "ay": 0.7292},
+                "buildings": {"home": {"x": 534.6, "y": 398.3, "z": 4}, "gym": {"dx": -12, "dy": 30}},
+                "nodes": {"home": [52.2, 44.3]}, "plates": {"gym": {"dx": 4.5, "dy": -3}},
+                "debug": {"show": false, "bases": {"home": [[530.9, 365.3], [586.9, 393.3], [530.9, 421.4]]}}}"#,
+        )
+        .unwrap();
+        library.refresh_in(Some(&dir));
+        assert_eq!((library.layout.marker, library.layout.node_icon), (80, 84));
+        let _ = fs::remove_dir_all(&dir);
+        // squaring to nothing gives a one-pixel picture, not a panic
+        let one = Picture { w: 1, h: 1, rgba: vec![1, 2, 3, 255] };
+        assert_eq!((one.square(0).w, one.square(0).h), (1, 1));
     }
 
     #[test]

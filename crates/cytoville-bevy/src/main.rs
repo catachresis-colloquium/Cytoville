@@ -329,9 +329,17 @@ fn save_ticket(path: &str, ticket: &serde_json::Value) -> std::io::Result<()> {
         options.mode(0o600);
     }
     let mut file = options.open(path)?;
+    // `mode` applies only when the file is created; an existing ticket keeps its old mode.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
     file.write_all(&serde_json::to_vec(ticket)?)?;
     Ok(())
 }
+/// The largest save `load` reads.
+const MAX_SAVE_BYTES: usize = 8 * 1024 * 1024;
 fn save(s: &Session) -> Result<(), String> {
     if s.network.is_some() {
         return Err("The multiplayer server owns this session".into());
@@ -340,6 +348,10 @@ fn save(s: &Session) -> Result<(), String> {
         let _timing = performance::Span::new("save_serialize_ms");
         serde_json::to_vec(&s.runtime).map_err(|e| e.to_string())?
     };
+    // Never replace the last save with one that `load` would refuse.
+    if bytes.len() > MAX_SAVE_BYTES {
+        return Err("This game is too large to save; the last save is kept".into());
+    }
     let temp = s.save.with_extension("tmp");
     {
         let _timing = performance::Span::new("save_write_ms");
@@ -350,12 +362,19 @@ fn save(s: &Session) -> Result<(), String> {
 }
 fn load(s: &mut Session) -> Result<(), String> {
     let bytes = std::fs::read(&s.save).map_err(|e| e.to_string())?;
-    if bytes.len() > 8 * 1024 * 1024 {
+    if bytes.len() > MAX_SAVE_BYTES {
         return Err("Save too large".into());
     }
     let rt: Runtime = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     rt.validate()?;
     s.runtime = rt;
+    // A save brings its own content: keep the menu's choices inside its lists.
+    if s.specimen >= s.runtime.content.specimen_order.len() {
+        s.specimen = 0;
+    }
+    if s.scenario >= s.runtime.content.scenario_order.len() {
+        s.scenario = 0;
+    }
     s.menu = false;
     s.page = 0;
     Ok(())
@@ -1071,6 +1090,105 @@ mod tests {
         let session = app.world().resource::<Session>();
         assert!(session.name_edit.is_none());
         assert!(session.dirty, "closing the name editor must redraw it");
+    }
+
+    fn local(runtime: Runtime, save: PathBuf) -> Session {
+        Session {
+            runtime,
+            network: None,
+            menu: false,
+            dirty: false,
+            specimen: 0,
+            scenario: 0,
+            difficulty: 1,
+            seed: 7,
+            page: 0,
+            message: String::new(),
+            map_message: String::new(),
+            save,
+            clock: FixedStep::from_hz(30.0),
+            visual_phase: 0.0,
+            smoke_until: None,
+            name_edit: None,
+            inspect: false,
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cytoville-main-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn new_game(content: Content) -> Runtime {
+        Runtime::new(content, "euglena", "fresh-daughter", "standard", 7, false).unwrap()
+    }
+
+    /// A save carries its own content. Continuing one made with a smaller content package must
+    /// not leave the menu's specimen and scenario choices pointing past its lists (the menu and
+    /// "Begin life" index them: Escape after Continue panicked).
+    #[test]
+    fn continuing_a_save_with_fewer_specimens_keeps_the_menu_in_range() {
+        let mut small = Content::builtin();
+        let last = small.specimen_order.pop().unwrap();
+        small.specimens.remove(&last);
+        for organelle in small.organelles.values_mut() {
+            organelle.only.retain(|s| *s != last);
+        }
+        let last = small.scenario_order.pop().unwrap();
+        small.scenarios.remove(&last);
+        small.validate().unwrap();
+        let dir = scratch("menu");
+        let mut s = local(new_game(small), dir.join("save.json"));
+        save(&s).unwrap();
+        let builtin = Content::builtin();
+        s.runtime = new_game(builtin.clone());
+        s.specimen = builtin.specimen_order.len() - 1;
+        s.scenario = builtin.scenario_order.len() - 1;
+        load(&mut s).unwrap();
+        let c = &s.runtime.content;
+        // what the menu draws and what "Begin life" starts
+        assert!(c.specimens.contains_key(&c.specimen_order[s.specimen]));
+        assert!(c.scenarios.contains_key(&c.scenario_order[s.scenario]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The loader refuses saves over 8 MiB; the autosave must not replace a good save with one
+    /// the game itself will refuse to load (a large content package, a long trace).
+    #[test]
+    fn a_game_too_large_to_load_never_replaces_the_last_save() {
+        let dir = scratch("large");
+        let mut s = local(new_game(Content::builtin()), dir.join("save.json"));
+        save(&s).unwrap();
+        let mut big = Content::builtin();
+        big.specimens.get_mut("euglena").unwrap().blurb = "x".repeat(9 * 1024 * 1024);
+        big.validate().unwrap();
+        s.runtime = new_game(big);
+        let result = save(&s);
+        load(&mut s).expect("the last save still loads");
+        assert!(s.runtime.content.specimens["euglena"].blurb.len() < 1024);
+        assert!(result.is_err(), "an unloadable save was written");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The resume ticket holds the seat's secret key. `mode(0o600)` applies only when the file is
+    /// created, so an existing world-readable ticket stayed world-readable.
+    #[cfg(unix)]
+    #[test]
+    fn the_resume_ticket_is_private_even_when_the_file_already_existed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("ticket");
+        let path = dir.join("connection.json");
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let ticket = serde_json::json!({"server": "tls://example:4280", "request": {"key": "secret"}});
+        save_ticket(path.to_str().unwrap(), &ticket).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "ticket mode {:o}", mode & 0o777);
+        let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written, ticket);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

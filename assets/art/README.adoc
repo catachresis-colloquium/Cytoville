@@ -64,6 +64,11 @@ Every field is optional; the game has built-in defaults and reads the file again
 * A file that cannot be read (a half-written upload) keeps the last good picture
   and is tried again as soon as its size or time changes. Write to a temporary
   name and rename it into place to avoid even that.
+* The same holds for a `layout.json` the map cannot draw safely: over 4 MiB, a
+  size (`node_icon`, `marker`, `portrait`, `w`) outside 1 to 4096, a position
+  beyond 4096 map pixels or 400 percent, `width` over 64, `handle` over 4, a
+  route or outline of more than 1024 points, or a route longer than 20000 map
+  pixels. The last good layout stays.
 * `CYTOVILLE_ART=/some/folder` reads from another folder; `CYTOVILLE_ART=off`
   turns painted art off. Otherwise the first existing `assets/art` next to the
   working directory, the executable or the source tree is used.
