@@ -527,7 +527,10 @@ impl Layout {
             if points.len() > MAX_POINTS {
                 return Err(format!("{id}: more than {MAX_POINTS} points"));
             }
-            points.iter().flatten().try_for_each(|v| number(id, *v, MAX_MAP_PX))?;
+            points
+                .iter()
+                .flatten()
+                .try_for_each(|v| number(id, *v, MAX_MAP_PX))?;
         }
         for (id, route) in &self.roads.routes {
             let length: f32 = route
@@ -839,7 +842,9 @@ impl Library {
                 continue;
             }
             if self.entries.get(&rel).is_some_and(|e| e.picture.is_some()) {
-                let fresh = dir.and_then(|d| load(&d.join(&rel), cap_for(&rel))).map(Arc::new);
+                let fresh = dir
+                    .and_then(|d| load(&d.join(&rel), cap_for(&rel)))
+                    .map(Arc::new);
                 match fresh {
                     Some(pic) if pic.rgba.len() <= MAX_PACK_DECODED_BYTES => {
                         self.evict_to_fit(pic.rgba.len(), &rel);
@@ -926,7 +931,9 @@ fn read_layout(path: &Path) -> Option<Layout> {
         return None;
     }
     let mut text = String::new();
-    fs::File::open(path).ok()?.take(MAX_LAYOUT_BYTES + 1).read_to_string(&mut text).ok()?;
+    let file = fs::File::open(path).ok()?;
+    let mut limited = file.take(MAX_LAYOUT_BYTES + 1);
+    limited.read_to_string(&mut text).ok()?;
     if text.len() as u64 > MAX_LAYOUT_BYTES {
         return None;
     }
@@ -1021,7 +1028,9 @@ pub fn manifest(dir: &Path) -> Option<Manifest> {
         return None;
     }
     let mut bytes = Vec::new();
-    fs::File::open(path).ok()?.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    let file = fs::File::open(path).ok()?;
+    let mut limited = file.take(MAX_MANIFEST_BYTES + 1);
+    limited.read_to_end(&mut bytes).ok()?;
     if bytes.len() as u64 > MAX_MANIFEST_BYTES {
         return None;
     }
@@ -1049,7 +1058,10 @@ impl Pack {
         }
     }
     fn at(dir: &Path, manifest: Option<Manifest>) -> Self {
-        let id = dir.file_name().map_or_else(|| "art".into(), |n| n.to_string_lossy().into_owned());
+        let id = match dir.file_name() {
+            Some(name) => name.to_string_lossy().into_owned(),
+            None => "art".into(),
+        };
         let name = manifest
             .map(|m| m.name.trim().to_string())
             .filter(|n| !n.is_empty())
@@ -1079,13 +1091,19 @@ pub fn list_packs(root: Option<&Path>, start: Option<&Path>) -> Vec<Pack> {
         .filter(|p| p.is_dir())
         .collect();
     dirs.sort();
-    let mut packs: Vec<Pack> =
-        dirs.iter().filter_map(|d| manifest(d).map(|m| Pack::at(d, Some(m)))).collect();
+    let mut packs: Vec<Pack> = dirs
+        .iter()
+        .filter_map(|d| manifest(d).map(|m| Pack::at(d, Some(m))))
+        .collect();
     if let Some(start) = start
         && start.is_dir()
-        && !packs.iter().any(|p| p.dir.as_deref().is_some_and(|d| same_dir(d, start)))
     {
-        packs.push(Pack::at(start, manifest(start)));
+        let listed = packs
+            .iter()
+            .any(|p| p.dir.as_deref().is_some_and(|d| same_dir(d, start)));
+        if !listed {
+            packs.push(Pack::at(start, manifest(start)));
+        }
     }
     unique_ids(&mut packs);
     packs.push(Pack::off());
@@ -1151,7 +1169,8 @@ fn parent_folder(art: &Path) -> Option<PathBuf> {
 /// is not one of them (see [`with_launch`]).
 pub fn available() -> Vec<Pack> {
     let launched = LAUNCHED.lock().ok().and_then(|l| l.clone());
-    with_launch(list_packs(packs_root().as_deref(), default_dir().as_deref()), launched.as_ref())
+    let packs = list_packs(packs_root().as_deref(), default_dir().as_deref());
+    with_launch(packs, launched.as_ref())
 }
 
 /// The pack chosen at launch (`--art-pack`, or the saved choice), if any.
@@ -1200,7 +1219,8 @@ fn index_of(packs: &[Pack], dir: Option<&Path>) -> Option<usize> {
     // The very path first: a link to a pack is listed too, and finding the first of the two from
     // the second would make F7 go to the second for ever.
     packs.iter().position(|p| p.dir.as_deref() == dir).or_else(|| {
-        packs.iter().position(|p| matches!((&p.dir, dir), (Some(a), Some(b)) if same_dir(a, b)))
+        let same = |p: &Pack| matches!((&p.dir, dir), (Some(a), Some(b)) if same_dir(a, b));
+        packs.iter().position(same)
     })
 }
 
@@ -1320,7 +1340,13 @@ mod tests {
     fn a_pack_shows_no_pictures_through_a_symbolic_link() {
         let dir = scratch("symlinks");
         let outside = dir.join("outside");
-        write_png(&outside.join("backdrop.png"), 1, 1, png::ColorType::Rgba, &[1, 2, 3, 255]);
+        write_png(
+            &outside.join("backdrop.png"),
+            1,
+            1,
+            png::ColorType::Rgba,
+            &[1, 2, 3, 255],
+        );
         let pack = dir.join("pack");
         fs::create_dir_all(pack.join("buildings")).unwrap();
         std::os::unix::fs::symlink(&outside, pack.join("city")).unwrap();
@@ -1331,8 +1357,10 @@ mod tests {
         .unwrap();
         let mut lib = Library::default();
         lib.refresh_in(Some(&pack));
-        assert!(lib.get("buildings/home.png").is_none(), "a linked picture was shown");
-        assert!(lib.get("city/backdrop.png").is_none(), "a picture in a linked folder was shown");
+        let no_home = lib.get("buildings/home.png").is_none();
+        assert!(no_home, "a linked picture was shown");
+        let no_water = lib.get("city/backdrop.png").is_none();
+        assert!(no_water, "a picture in a linked folder was shown");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1350,9 +1378,11 @@ mod tests {
         let dir = scratch("dimension");
         let path = dir.join("wide.png");
         write_png(&path, 4097, 1, png::ColorType::Grayscale, &[0; 4097]);
-        assert!(load(&path, MAX_SIDE).is_none(), "a 4097 px picture was decoded");
+        let refused = load(&path, MAX_SIDE).is_none();
+        assert!(refused, "a 4097 px picture was decoded");
         write_png(&path, 4096, 1, png::ColorType::Grayscale, &[0; 4096]);
-        assert!(load(&path, MAX_SIDE).is_some(), "a 4096 px picture was refused");
+        let accepted = load(&path, MAX_SIDE).is_some();
+        assert!(accepted, "a 4096 px picture was refused");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1627,8 +1657,10 @@ mod tests {
 
     #[test]
     fn a_bare_art_folder_name_has_the_current_folder_as_its_parent() {
-        assert_eq!(parent_folder(Path::new("darkfield")), Some(PathBuf::from(".")));
-        assert_eq!(parent_folder(Path::new("packs/darkfield")), Some(PathBuf::from("packs")));
+        let bare = parent_folder(Path::new("darkfield"));
+        assert_eq!(bare, Some(PathBuf::from(".")));
+        let nested = parent_folder(Path::new("packs/darkfield"));
+        assert_eq!(nested, Some(PathBuf::from("packs")));
         assert_eq!(parent_folder(Path::new("/")), None);
     }
 
@@ -1708,12 +1740,31 @@ mod tests {
     fn switching_packs_keeps_nothing_of_the_old_pack() {
         let root = scratch("switch");
         let (a, b) = (root.join("a"), root.join("b"));
-        write_png(&a.join("specimens/amoeba.png"), 1, 1, png::ColorType::Rgba, &[1, 1, 1, 255]);
-        write_png(&a.join("city/backdrop.png"), 1, 1, png::ColorType::Rgba, &[5, 5, 5, 255]);
+        write_png(
+            &a.join("specimens/amoeba.png"),
+            1,
+            1,
+            png::ColorType::Rgba,
+            &[1, 1, 1, 255],
+        );
+        write_png(
+            &a.join("city/backdrop.png"),
+            1,
+            1,
+            png::ColorType::Rgba,
+            &[5, 5, 5, 255],
+        );
         fs::write(a.join("layout.json"), br#"{"marker": 70}"#).unwrap();
-        write_png(&b.join("specimens/amoeba.png"), 1, 1, png::ColorType::Rgba, &[2, 2, 2, 255]);
+        write_png(
+            &b.join("specimens/amoeba.png"),
+            1,
+            1,
+            png::ColorType::Rgba,
+            &[2, 2, 2, 255],
+        );
         // same length and modification time as a's file
-        let when = fs::metadata(a.join("specimens/amoeba.png")).unwrap().modified().unwrap();
+        let meta = fs::metadata(a.join("specimens/amoeba.png")).unwrap();
+        let when = meta.modified().unwrap();
         fs::File::options()
             .write(true)
             .open(b.join("specimens/amoeba.png"))
@@ -1722,14 +1773,18 @@ mod tests {
             .unwrap();
         let mut library = Library::default();
         assert!(library.refresh_in(Some(&a)));
-        assert_eq!(library.get("specimens/amoeba.png").unwrap().rgba, [1, 1, 1, 255]);
+        let rgba_a = library.get("specimens/amoeba.png").unwrap().rgba;
+        assert_eq!(rgba_a, [1, 1, 1, 255]);
         assert_eq!(library.layout.marker, 70);
         let before = library.generation;
         assert!(library.refresh_in(Some(&b)));
         assert!(library.generation > before);
-        assert_eq!(library.get("specimens/amoeba.png").unwrap().rgba, [2, 2, 2, 255]);
-        assert!(library.get("city/backdrop.png").is_none(), "b has no backdrop: code-drawn water");
-        assert_eq!(library.layout.marker, 48, "b has no layout.json: the defaults, not a's");
+        let rgba_b = library.get("specimens/amoeba.png").unwrap().rgba;
+        assert_eq!(rgba_b, [2, 2, 2, 255]);
+        let no_backdrop = library.get("city/backdrop.png").is_none();
+        assert!(no_backdrop, "b has no backdrop: code-drawn water");
+        let marker = library.layout.marker;
+        assert_eq!(marker, 48, "b has no layout.json: the defaults, not a's");
         // switching to the code-drawn art clears everything; back to a loads a again
         assert!(library.refresh_in(None));
         assert!(library.get("specimens/amoeba.png").is_none());
@@ -1759,7 +1814,8 @@ mod tests {
         let packs = list_packs(Some(&root), None);
         let ids: Vec<&str> = packs.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["darkfield_iso", "papercut_iso", OFF]);
-        assert_eq!(packs[0].name, "darkfield_iso", "a blank name falls back to the folder");
+        let n = &packs[0].name;
+        assert_eq!(n, "darkfield_iso", "a blank name falls back to the folder");
         assert_eq!(packs[1].name, "Papercut");
         assert_eq!(packs[2].dir, None);
         // the art the game started with is listed once, also when it has no manifest
@@ -1768,14 +1824,16 @@ mod tests {
             with_start.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
             ["darkfield_iso", "papercut_iso", "isometric", OFF]
         );
-        assert_eq!(list_packs(Some(&root), Some(&root.join("papercut_iso"))).len(), 3);
+        let listed_count = list_packs(Some(&root), Some(&root.join("papercut_iso"))).len();
+        assert_eq!(listed_count, 3);
         // no packs root at all: the start art and the code-drawn art
         assert_eq!(list_packs(None, None), [Pack::off()]);
         // names resolve to packs; unknown names do not
         assert_eq!(resolve("papercut_iso", &packs).unwrap().name, "Papercut");
         assert_eq!(resolve("off", &packs).unwrap().dir, None);
         assert!(resolve("missing", &packs).is_none());
-        assert!(resolve("broken", &packs).is_none(), "a bad manifest is not a pack");
+        let bad_missing = resolve("broken", &packs).is_none();
+        assert!(bad_missing, "a bad manifest is not a pack");
         let isometric = root.join("isometric");
         let by_path = resolve(isometric.to_str().unwrap(), &packs).unwrap();
         assert_eq!(
@@ -1802,7 +1860,12 @@ mod tests {
     fn a_pack_given_by_path_at_launch_is_first_in_the_cycle() {
         let root = scratch("launch");
         let elsewhere = scratch("launch-elsewhere");
-        for dir in [root.join("darkfield_iso"), root.join("papercut_iso"), elsewhere.join("mine")] {
+        let dirs = [
+            root.join("darkfield_iso"),
+            root.join("papercut_iso"),
+            elsewhere.join("mine"),
+        ];
+        for dir in dirs {
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join(MANIFEST), r#"{"name": "x"}"#).unwrap();
         }
@@ -1810,11 +1873,13 @@ mod tests {
         let mine = resolve(elsewhere.join("mine").to_str().unwrap(), &listed).unwrap();
         let packs = with_launch(listed.clone(), Some(&mine));
         let ids: Vec<&str> = packs.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, [mine.id.as_str(), "darkfield_iso", "papercut_iso", OFF]);
+        let expected = [mine.id.as_str(), "darkfield_iso", "papercut_iso", OFF];
+        assert_eq!(ids, expected);
         let start = index_of(&packs, mine.dir.as_deref());
         assert_eq!(start, Some(0));
         assert_eq!(step(packs.len(), start, true), 1);
-        assert_eq!(step(packs.len(), Some(1), false), 0, "Shift+F7 returns to the launch pack");
+        let back = step(packs.len(), Some(1), false);
+        assert_eq!(back, 0, "Shift+F7 returns to the launch pack");
         // the saved id finds the same folder at the next start
         assert_eq!(resolve(&mine.id, &packs).unwrap().dir, mine.dir);
         // a launch pack that is already listed, or the code-drawn art, is not added twice
@@ -1944,7 +2009,10 @@ mod tests {
     fn a_pack_file_that_is_not_a_regular_file_never_blocks_the_game() {
         let dir = scratch("fifo");
         for name in [MANIFEST, "layout.json"] {
-            let made = std::process::Command::new("mkfifo").arg(dir.join(name)).status().unwrap();
+            let made = std::process::Command::new("mkfifo")
+                .arg(dir.join(name))
+                .status()
+                .unwrap();
             assert!(made.success());
         }
         let (done, result) = std::sync::mpsc::channel();
@@ -2004,18 +2072,30 @@ mod tests {
 
         let mut library = Library::default();
         assert!(library.refresh_in(Some(&dir)));
-        assert_eq!(library.get("specimens/amoeba.png").unwrap().rgba, [10, 20, 30, 255]);
+        let before_rgba = library.get("specimens/amoeba.png").unwrap().rgba;
+        assert_eq!(before_rgba, [10, 20, 30, 255]);
         assert_eq!(library.layout.marker, 60);
 
         // Overwrite in place with different contents of the exact same byte length and timestamp.
         write_png(&pic, 1, 1, png::ColorType::Rgba, &[40, 50, 60, 255]);
         assert_eq!(fs::metadata(&pic).unwrap().len(), pic_len);
-        fs::File::options().write(true).open(&pic).unwrap().set_modified(pic_time).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&pic)
+            .unwrap()
+            .set_modified(pic_time)
+            .unwrap();
         fs::write(&layout, br#"{"marker": 75}"#).unwrap();
-        fs::File::options().write(true).open(&layout).unwrap().set_modified(lay_time).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&layout)
+            .unwrap()
+            .set_modified(lay_time)
+            .unwrap();
 
         assert!(library.refresh_in(Some(&dir)));
-        assert_eq!(library.get("specimens/amoeba.png").unwrap().rgba, [40, 50, 60, 255]);
+        let after_rgba = library.get("specimens/amoeba.png").unwrap().rgba;
+        assert_eq!(after_rgba, [40, 50, 60, 255]);
         assert_eq!(library.layout.marker, 75);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2059,7 +2139,8 @@ mod tests {
         }
         let mut library = Library::default();
         assert!(library.refresh_in(Some(&dir)));
-        assert_eq!(library.decoded_bytes(), 0, "refresh must not eagerly decode all images");
+        let decoded = library.decoded_bytes();
+        assert_eq!(decoded, 0, "refresh must not eagerly decode all images");
         for i in 0..105 {
             let rel = format!("buildings/b{i:03}.png");
             assert!(library.get(&rel).is_some());
@@ -2074,7 +2155,8 @@ mod tests {
         let packs = dir.join("assets/art-packs");
         fs::create_dir_all(&packs).unwrap();
         assert_eq!(find_asset_dir_in(&[dir.clone()], "assets/art"), None);
-        assert_eq!(find_asset_dir_in(&[dir.clone()], "assets/art-packs"), Some(packs));
+        let found = find_asset_dir_in(&[dir.clone()], "assets/art-packs");
+        assert_eq!(found, Some(packs));
         let _ = fs::remove_dir_all(&dir);
     }
 

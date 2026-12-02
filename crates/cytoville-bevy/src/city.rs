@@ -15,7 +15,8 @@ type Rgba = [u8; 4];
 
 /// A node position the layout file sets (percent of the map), if any.
 fn placed(id: &str) -> Option<Vec2> {
-    crate::art::layout().nodes.get(id).map(|n| Vec2::new(n[0], n[1]))
+    let layout = crate::art::layout();
+    layout.nodes.get(id).map(|n| Vec2::new(n[0], n[1]))
 }
 
 fn default_position(id: &str, content: &Content) -> Vec2 {
@@ -155,7 +156,10 @@ fn overlap(a: (Vec2, Vec2), b: (Vec2, Vec2)) -> bool {
 /// (the old place), above it. When none is free, the nearer side, kept inside the map.
 fn place_plates(sites: &[PlateSite], side: bool) -> Vec<Vec2> {
     let rect = |p: Vec2| (p, p + Vec2::new(PLATE_W, PLATE_H));
-    let icons: Vec<_> = sites.iter().map(|s| (s.node - s.icon, s.node + s.icon)).collect();
+    let icons: Vec<_> = sites
+        .iter()
+        .map(|s| (s.node - s.icon, s.node + s.icon))
+        .collect();
     let mut placed: Vec<Option<Vec2>> = sites
         .iter()
         .map(|s| {
@@ -234,7 +238,9 @@ fn plate_at(
         Align::Right => anchor.x - PLATE_W,
         Align::Center => anchor.x - PLATE_W / 2.,
     };
-    Vec2::new(x.clamp(0., 100. - PLATE_W), anchor.y.clamp(0., 100. - PLATE_H))
+    let clamped_x = x.clamp(0., 100. - PLATE_W);
+    let clamped_y = anchor.y.clamp(0., 100. - PLATE_H);
+    Vec2::new(clamped_x, clamped_y)
 }
 
 /// Points along a polyline, `step` pixels apart (the corners included).
@@ -971,12 +977,8 @@ impl Artwork {
                     let half = (size / 2) as i32;
                     // A dark plate under the icon (painted node icons carry their own ring).
                     let r = Vec2::splat(size as f32 / 2. + 3.);
-                    canvas.ellipse(
-                        p,
-                        r,
-                        [10, 24, 30, (layout.plate_opacity.clamp(0., 1.) * 255.) as u8],
-                        false,
-                    );
+                    let alpha = (layout.plate_opacity.clamp(0., 1.) * 255.) as u8;
+                    canvas.ellipse(p, r, [10, 24, 30, alpha], false);
                     picture.blit_square(
                         &mut canvas.0,
                         W,
@@ -1037,8 +1039,9 @@ impl Artwork {
                     continue;
                 }
                 let p = point(id);
-                canvas.line(p - Vec2::new(5., 0.), p + Vec2::new(5., 0.), 1.0, [255, 230, 64, 255]);
-                canvas.line(p - Vec2::new(0., 5.), p + Vec2::new(0., 5.), 1.0, [255, 230, 64, 255]);
+                let marker = [255, 230, 64, 255];
+                canvas.line(p - Vec2::new(5., 0.), p + Vec2::new(5., 0.), 1.0, marker);
+                canvas.line(p - Vec2::new(0., 5.), p + Vec2::new(0., 5.), 1.0, marker);
             }
         }
         let handle = images.add(Image::new(
@@ -1168,7 +1171,8 @@ impl Journey {
             return self.from.lerp(self.to, s);
         }
         let goal = s * total;
-        let k = self.walked.partition_point(|w| *w < goal).clamp(1, self.path.len() - 1);
+        let part = self.walked.partition_point(|w| *w < goal);
+        let k = part.clamp(1, self.path.len() - 1);
         let span = self.walked[k] - self.walked[k - 1];
         let f = if span > 0. {
             (goal - self.walked[k - 1]) / span
@@ -1245,7 +1249,8 @@ mod tests {
             assert_eq!((c[0], c[3]), (from, to));
             for tangent in [c[1] - c[0], c[3] - c[2]] {
                 let slope = (tangent.y / tangent.x).abs();
-                assert!((slope - 0.5).abs() < 1e-3, "tangent {tangent} is off the grid");
+                let on_grid = (slope - 0.5).abs() < 1e-3;
+                assert!(on_grid, "tangent {tangent} is off the grid");
             }
         }
     }
@@ -1325,7 +1330,8 @@ mod tests {
         let (a, c) = (Vec2::new(14., 20.), Vec2::new(66., 70.));
         // no direct road from a to c: over b, road by road
         let mut journey = Journey::new(a);
-        let mut seen = vec![journey.advance_by(c, 1. / 60., |from, _| network.route(from, "c"))];
+        let first_hop = journey.advance_by(c, 1. / 60., |from, _| network.route(from, "c"));
+        let mut seen = vec![first_hop];
         assert_eq!(journey.path[0], a, "the journey starts where the cell was");
         assert!(seen[0].distance(a) < 1.);
         for _ in 0..400 {
@@ -1336,36 +1342,49 @@ mod tests {
         assert_eq!(*seen.last().unwrap(), c, "ends exactly on the destination");
         let mut longest_hop: f32 = 0.;
         for (k, p) in seen.iter().enumerate() {
-            let corridor = roads.iter().map(|r| off_road(*p, r)).fold(f32::INFINITY, f32::min);
-            assert!(corridor < 0.05, "frame {k}: {p} is {corridor} % off the road");
+            let corridor = roads
+                .iter()
+                .map(|r| off_road(*p, r))
+                .fold(f32::INFINITY, f32::min);
+            let on_road = corridor < 0.05;
+            assert!(on_road, "frame {k}: {p} is {corridor} % off the road");
             if k > 0 {
                 longest_hop = longest_hop.max(p.distance(seen[k - 1]));
             }
         }
         // the old straight line would cut the corner far from b
-        assert!(seen.iter().any(|p| p.distance(Vec2::new(60., 24.)) < 1.), "passes through b");
+        let b = Vec2::new(60., 24.);
+        let near_b = seen.iter().any(|p| p.distance(b) < 1.);
+        assert!(near_b, "passes through b");
         assert!(longest_hop < 3., "no jumps: {longest_hop}");
         // a longer way takes longer than the straight line would have
-        assert!(journey.duration > (a.distance(c) / 45.).clamp(0.65, 1.5) - 1e-3);
+        let min_duration = (a.distance(c) / 45.).clamp(0.65, 1.5) - 1e-3;
+        assert!(journey.duration > min_duration);
     }
 
     #[test]
     fn a_new_destination_leaves_from_where_the_cell_is_on_the_road() {
         let (network, roads) = town();
         let mut journey = Journey::new(Vec2::new(14., 20.));
+        let to_c = Vec2::new(66., 70.);
         for _ in 0..20 {
-            journey.advance_by(Vec2::new(66., 70.), 1. / 60., |from, _| network.route(from, "c"));
+            journey.advance_by(to_c, 1. / 60., |from, _| network.route(from, "c"));
         }
         let middle = journey.current;
         assert!(middle.distance(Vec2::new(14., 20.)) > 1., "under way");
         // turn back to a: start from the current visual position, stay on the roads, end on a
-        let first = journey.advance_by(Vec2::new(14., 20.), 0., |from, _| network.route(from, "a"));
+        let to_a = Vec2::new(14., 20.);
+        let first = journey.advance_by(to_a, 0., |from, _| network.route(from, "a"));
         assert_eq!(first, middle);
         assert_eq!(journey.from, middle);
         assert_eq!(journey.path[0], middle);
         for _ in 0..400 {
             let p = journey.advance_by(Vec2::new(14., 20.), 1. / 60., |_, _| None);
-            assert!(roads.iter().map(|r| off_road(p, r)).fold(f32::INFINITY, f32::min) < 0.05);
+            let dist = roads
+                .iter()
+                .map(|r| off_road(p, r))
+                .fold(f32::INFINITY, f32::min);
+            assert!(dist < 0.05);
         }
         assert_eq!(journey.current, Vec2::new(14., 20.));
     }
@@ -1377,8 +1396,10 @@ mod tests {
         assert!(network.route(Vec2::new(14., 20.), "lonely").is_none());
         assert!(network.route(Vec2::new(14., 20.), "nowhere").is_none());
         let mut journey = Journey::new(Vec2::new(14., 20.));
-        journey.advance_by(Vec2::new(90., 90.), 0.1, |from, _| network.route(from, "lonely"));
-        assert_eq!(journey.path, vec![Vec2::new(14., 20.), Vec2::new(90., 90.)]);
+        let dest = Vec2::new(90., 90.);
+        journey.advance_by(dest, 0.1, |from, _| network.route(from, "lonely"));
+        let straight_path = vec![Vec2::new(14., 20.), Vec2::new(90., 90.)];
+        assert_eq!(journey.path, straight_path);
         // with a short cut a-c added, a to c takes it instead of going round by b
         let straight = [Vec2::new(14., 20.), Vec2::new(66., 70.)];
         let shortcut = RoadNetwork::from_parts(
@@ -1408,7 +1429,11 @@ mod tests {
         // a route that stops short of its nodes is joined to them
         let loose = RoadNetwork::from_parts(
             vec![("p".into(), Vec2::ZERO), ("q".into(), Vec2::new(10., 0.))],
-            vec![("p".into(), "q".into(), vec![Vec2::new(1., 0.), Vec2::new(9., 0.)])],
+            vec![(
+                "p".into(),
+                "q".into(),
+                vec![Vec2::new(1., 0.), Vec2::new(9., 0.)],
+            )],
         );
         assert_eq!(
             loose.route(Vec2::ZERO, "q").unwrap(),
@@ -1437,22 +1462,28 @@ mod tests {
             ..Default::default()
         };
         let scale = map_scale();
-        let lines = road_lines(&content, &layout.roads, |id| destination(id, &content) * scale);
+        let node_point = |id: &str| destination(id, &content) * scale;
+        let lines = road_lines(&content, &layout.roads, node_point);
         let (_, _, routed) = lines
             .iter()
             .find(|(a, b, _)| (*a, *b) == ("university", "home"))
             .unwrap();
         let at_u = destination("university", &content) * scale;
         let at_h = destination("home", &content) * scale;
-        assert_eq!(
-            routed,
-            &vec![at_u, Vec2::new(10., 10.), Vec2::new(50., 60.), Vec2::new(90., 10.), at_h]
-        );
+        let expected = vec![
+            at_u,
+            Vec2::new(10., 10.),
+            Vec2::new(50., 60.),
+            Vec2::new(90., 10.),
+            at_h,
+        ];
+        assert_eq!(routed, &expected);
         assert_eq!(lines.len(), ROADS.len());
         // every node of the content is reachable from home over the same layout's roads
         let network = RoadNetwork::from_layout(&content, &layout);
-        let u_idx = network.nodes.iter().position(|(id, _)| id == "university").unwrap();
-        let h_idx = network.nodes.iter().position(|(id, _)| id == "home").unwrap();
+        let nodes = &network.nodes;
+        let u_idx = nodes.iter().position(|(id, _)| id == "university").unwrap();
+        let h_idx = nodes.iter().position(|(id, _)| id == "home").unwrap();
         let (_, _, edge, _) = network
             .edges
             .iter()
@@ -1474,7 +1505,8 @@ mod tests {
         let mut layout = crate::art::Layout::default();
         layout.node_icon = 24;
         assert_eq!(node_icon_half_from(true, true, &layout), 12.);
-        assert_eq!(node_icon_half_from(false, true, &layout), DISTRICT_ICON as f32 / 2.);
+        let district_half = node_icon_half_from(false, true, &layout);
+        assert_eq!(district_half, DISTRICT_ICON as f32 / 2.);
         assert_eq!(node_icon_half_from(true, false, &layout), 51.);
         assert_eq!(node_icon_half_from(false, false, &layout), 51.);
     }
@@ -1496,7 +1528,8 @@ mod tests {
             Some(vec![from, Vec2::new(7., -3.), goal])
         });
         assert!(replanned, "active journey did not replan on art change");
-        assert!(next.y < mid.y, "journey stayed on old path: {mid} -> {next}");
+        let moved_down = next.y < mid.y;
+        assert!(moved_down, "journey stayed on old path: {mid} -> {next}");
     }
 
     #[test]
@@ -1578,7 +1611,8 @@ mod tests {
         let p = plate_at(Vec2::new(60., 30.), Vec2::ZERO, icon, true, None);
         assert!((p.x - (60. + icon + PLATE_GAP)).abs() < 1e-4);
         // no room on the nearer side: the other side
-        assert!(plate_at(Vec2::new(12., 30.), Vec2::ZERO, icon, true, None).x > 12. + icon);
+        let left_placed = plate_at(Vec2::new(12., 30.), Vec2::ZERO, icon, true, None);
+        assert!(left_placed.x > 12. + icon);
         assert!(
             plate_at(Vec2::new(88., 30.), Vec2::ZERO, icon, true, None).x + PLATE_W < 88. - icon
         );
@@ -1606,7 +1640,8 @@ mod tests {
             dy: Some(6.),
             ..Default::default()
         };
-        assert_eq!(plate_at(Vec2::new(40., 30.), Vec2::ZERO, icon, true, Some(spec)).y, 36.);
+        let custom = plate_at(Vec2::new(40., 30.), Vec2::ZERO, icon, true, Some(spec));
+        assert_eq!(custom.y, 36.);
     }
 
     #[test]
@@ -1704,8 +1739,10 @@ mod tests {
             vec![("p".into(), "q".into(), backwards.clone())],
         );
         let path = network.route(p, "q").unwrap();
-        assert!((polyline_length(&path) - polyline_length(&backwards)).abs() < 1e-3, "{path:?}");
-        assert!(path.iter().all(|x| off_road(*x, &backwards) < 1e-3), "{path:?}");
+        let diff = (polyline_length(&path) - polyline_length(&backwards)).abs();
+        assert!(diff < 1e-3, "{path:?}");
+        let on_path = path.iter().all(|x| off_road(*x, &backwards) < 1e-3);
+        assert!(on_path, "{path:?}");
         // and a journey along it never leaves the road
         let mut journey = Journey::new(p);
         for _ in 0..200 {
@@ -1736,7 +1773,8 @@ mod tests {
         let placed = place_plates(&sites, true);
         let expected = plate_at(sites[0].node, sites[0].below, icon.x, true, None);
         assert_eq!(placed[0], expected);
-        assert!(expected.x + PLATE_W <= 40. - icon.x, "nearer (left) side: {expected}");
+        let fits_left = expected.x + PLATE_W <= 40. - icon.x;
+        assert!(fits_left, "nearer (left) side: {expected}");
     }
 
     /// Review probe: the same journey at 30 and at 144 frames per second is in the same place at
@@ -1816,11 +1854,17 @@ mod tests {
         let mut images = Assets::<Image>::default();
         let mut artwork = Artwork::default();
         let handle = artwork.get(&content, &mut images);
-        let data = images.get(&handle).and_then(|i| i.data.clone()).expect("map image");
+        let data = images
+            .get(&handle)
+            .and_then(|i| i.data.clone())
+            .expect("map image");
         assert_eq!(data.len(), W * H * 4);
         let (pixels, _) = data.as_chunks::<4>();
-        assert!(pixels.iter().any(|p| *p != pixels[0]), "the map is one flat colour");
-        assert!(pixels.iter().all(|p| p[3] == 255), "the map has holes");
-        assert_eq!(artwork.get(&content, &mut images), handle, "an unchanged map is drawn again");
+        let varied = pixels.iter().any(|p| *p != pixels[0]);
+        assert!(varied, "the map is one flat colour");
+        let opaque = pixels.iter().all(|p| p[3] == 255);
+        assert!(opaque, "the map has holes");
+        let cached = artwork.get(&content, &mut images);
+        assert_eq!(cached, handle, "an unchanged map is drawn again");
     }
 }

@@ -378,7 +378,8 @@ const MAX_ART_PACK_ID: usize = 4096;
 pub fn read_capped(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    std::fs::File::open(path)?.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+    let file = std::fs::File::open(path)?;
+    file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max {
         return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, "file too large"));
     }
@@ -414,13 +415,6 @@ pub fn write_temporary(
         .unwrap_or_else(|| Path::new("."));
     let mut builder = tempfile::Builder::new();
     builder.prefix(".cytoville-").suffix(".tmp");
-    #[cfg(unix)]
-    if !private {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o644));
-    }
-    #[cfg(not(unix))]
-    let _ = private;
     let mut staged = builder.tempfile_in(parent)?;
     // Apply exact 0o600 regardless of umask when `private` is requested.
     #[cfg(unix)]
@@ -430,6 +424,8 @@ pub fn write_temporary(
             .as_file()
             .set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
+    #[cfg(not(unix))]
+    let _ = private;
     staged.write_all(bytes)?;
     staged.as_file().sync_all()?;
     Ok(staged)
@@ -606,36 +602,116 @@ pub fn draw(root: &mut ChildSpawnerCommands, settings: &Settings, session: &Sess
                 ));
         }
     });
-    root.spawn((Node { width: Val::Percent(100.), padding: UiRect::all(Val::Px(20.)), ..column() }, BackgroundColor(if p.high_contrast { BG } else { PANEL }))).with_children(|body| {
+    root.spawn((
+        Node {
+            width: Val::Percent(100.),
+            padding: UiRect::all(Val::Px(20.)),
+            ..column()
+        },
+        BackgroundColor(if p.high_contrast { BG } else { PANEL }),
+    ))
+    .with_children(|body| {
         match settings.tab {
             Tab::Performance => {
-                body.spawn(text("Rendering and computation",22.,mint));
-                body.spawn(text(format!("Active renderer: {}",settings.adapter),17.,ink));
-                body.spawn(button(Click::Preference(Preference::FrameQueue),true)).with_child(text(format!("Presentation queue: {}",["Automatic", "1 frame · lower latency", "2 frames", "3 frames"][p.frame_queue as usize]),18.,ink));
-                body.spawn(text("A driver hint: fewer queued frames can reduce input delay, with possible throughput trade-offs. V-sync is in Video.",16.,ink));
-                body.spawn(text("The CPU runs the game rules; Bevy renders the city. Specialist compute backends are being integrated and tested separately from rendering.",17.,ink));
-                body.spawn(text("CPU / GPU / NPU / TPU / FPGA / DSP / physics / mathematics / crypto / I/O / QPU",15.,ink));
-                body.spawn(text("Backend controls will name the actual operation, implementation and detected device. Current availability is not inferred from a processor's product name.",16.,ink));
-                body.spawn(Node { height: Val::Px(18.), ..default() });
-                body.spawn(button(Click::Preference(Preference::Adiabatic),true)).with_child(text(if settings.research_open { "− Experimental adiabatic computing" } else { "+ Experimental adiabatic computing · research and contribution" },16.,mint));
-                if settings.research_open { super::technology::draw(body,settings); }
-            },
+                body.spawn(text("Rendering and computation", 22., mint));
+                let adapter = &settings.adapter;
+                body.spawn(text(format!("Active renderer: {adapter}"), 17., ink));
+                let queue_label = [
+                    "Automatic",
+                    "1 frame · lower latency",
+                    "2 frames",
+                    "3 frames",
+                ][p.frame_queue as usize];
+                body.spawn(button(Click::Preference(Preference::FrameQueue), true))
+                    .with_child(text(format!("Presentation queue: {queue_label}"), 18., ink));
+                body.spawn(text(
+                    "A driver hint: fewer queued frames can reduce input delay, with possible throughput trade-offs. V-sync is in Video.",
+                    16.,
+                    ink,
+                ));
+                body.spawn(text(
+                    "The CPU runs the game rules; Bevy renders the city. Specialist compute backends are being integrated and tested separately from rendering.",
+                    17.,
+                    ink,
+                ));
+                body.spawn(text(
+                    "CPU / GPU / NPU / TPU / FPGA / DSP / physics / mathematics / crypto / I/O / QPU",
+                    15.,
+                    ink,
+                ));
+                body.spawn(text(
+                    "Backend controls will name the actual operation, implementation and detected device. Current availability is not inferred from a processor's product name.",
+                    16.,
+                    ink,
+                ));
+                body.spawn(Node {
+                    height: Val::Px(18.),
+                    ..default()
+                });
+                let adiabatic_label = if settings.research_open {
+                    "− Experimental adiabatic computing"
+                } else {
+                    "+ Experimental adiabatic computing · research and contribution"
+                };
+                body.spawn(button(Click::Preference(Preference::Adiabatic), true))
+                    .with_child(text(adiabatic_label, 16., mint));
+                if settings.research_open {
+                    super::technology::draw(body, settings);
+                }
+            }
             Tab::Accessibility => {
-                body.spawn(text("Presentation and sound",22.,mint));
-                toggle(body,settings,Preference::Contrast,"High contrast",p.high_contrast);
-                toggle(body,settings,Preference::Motion,"Reduce animation",p.reduced_motion);
-                toggle(body,settings,Preference::Music,"Soundtrack",p.music);
-                body.spawn(text("The current soundtrack is mono. Stereo-to-mono controls and voiceover are still being implemented.",17.,ink));
-                body.spawn(text("Keyboard: Left/Right tabs · Up/Down controls · Enter change · Escape return.",16.,ink));
-            },
+                body.spawn(text("Presentation and sound", 22., mint));
+                toggle(
+                    body,
+                    settings,
+                    Preference::Contrast,
+                    "High contrast",
+                    p.high_contrast,
+                );
+                toggle(
+                    body,
+                    settings,
+                    Preference::Motion,
+                    "Reduce animation",
+                    p.reduced_motion,
+                );
+                toggle(body, settings, Preference::Music, "Soundtrack", p.music);
+                body.spawn(text(
+                    "The current soundtrack is mono. Stereo-to-mono controls and voiceover are still being implemented.",
+                    17.,
+                    ink,
+                ));
+                body.spawn(text(
+                    "Keyboard: Left/Right tabs · Up/Down controls · Enter change · Escape return.",
+                    16.,
+                    ink,
+                ));
+            }
             Tab::Video => {
-                body.spawn(text("Display",22.,mint));
-                toggle(body,settings,Preference::Vsync,"V-sync",p.vsync);
-                toggle(body,settings,Preference::Fullscreen,"Borderless fullscreen",p.fullscreen);
-                toggle(body,settings,Preference::Border,"Window borders",p.decorated);
+                body.spawn(text("Display", 22., mint));
+                toggle(body, settings, Preference::Vsync, "V-sync", p.vsync);
+                toggle(
+                    body,
+                    settings,
+                    Preference::Fullscreen,
+                    "Borderless fullscreen",
+                    p.fullscreen,
+                );
+                toggle(
+                    body,
+                    settings,
+                    Preference::Border,
+                    "Window borders",
+                    p.decorated,
+                );
                 let resolution = ["Maximised desktop", "1280 × 720", "1440 × 900"][p.resolution];
-                body.spawn(button(Click::Preference(Preference::Resolution),!p.fullscreen)).with_child(text(format!("Window resolution: {resolution}"),18.,ink));
-                body.spawn(text("Fullscreen uses the desktop resolution. Window sizes follow your display scaling.",16.,ink));
+                body.spawn(button(Click::Preference(Preference::Resolution), !p.fullscreen))
+                    .with_child(text(format!("Window resolution: {resolution}"), 18., ink));
+                body.spawn(text(
+                    "Fullscreen uses the desktop resolution. Window sizes follow your display scaling.",
+                    16.,
+                    ink,
+                ));
                 let art_focused =
                     settings.options().get(settings.focus) == Some(&Preference::ArtPack);
                 body.spawn(button(Click::Preference(Preference::ArtPack), true))
@@ -648,29 +724,97 @@ pub fn draw(root: &mut ChildSpawnerCommands, settings: &Settings, session: &Sess
                         18.,
                         ink,
                     ));
-                body.spawn(text("Switches the painted city, cells and icons like a texture pack. F7 cycles while playing.",16.,ink));
-            },
+                body.spawn(text(
+                    "Switches the painted city, cells and icons like a texture pack. F7 cycles while playing.",
+                    16.,
+                    ink,
+                ));
+            }
             Tab::Game => {
-                body.spawn(text("Next game",22.,mint));
-                body.spawn(Node { column_gap: Val::Px(8.), ..default() }).with_children(|row| { for (i,label) in ["Easy","Normal","Hard"].iter().enumerate() { row.spawn(button(Click::Difficulty(i),true)).with_child(text(format!("{}{}",if session.difficulty==i {"● "}else{""},label),18.,ink)); } });
-                body.spawn(text("Difficulty applies when you begin a new game. The current game keeps its saved rules.",17.,ink));
-                toggle(body,settings,Preference::Weevil,"Inject Evil Weevil",p.rival.inject_weevil);
-                body.spawn(text("On: native Evil Weevil drives rival intent. Off: a deterministic rule-based rival. Applies to your next single-player game.",17.,ink));
-            },
+                body.spawn(text("Next game", 22., mint));
+                body.spawn(Node {
+                    column_gap: Val::Px(8.),
+                    ..default()
+                })
+                .with_children(|row| {
+                    for (i, label) in ["Easy", "Normal", "Hard"].iter().enumerate() {
+                        let mark = if session.difficulty == i { "● " } else { "" };
+                        row.spawn(button(Click::Difficulty(i), true))
+                            .with_child(text(format!("{mark}{label}"), 18., ink));
+                    }
+                });
+                body.spawn(text(
+                    "Difficulty applies when you begin a new game. The current game keeps its saved rules.",
+                    17.,
+                    ink,
+                ));
+                toggle(
+                    body,
+                    settings,
+                    Preference::Weevil,
+                    "Inject Evil Weevil",
+                    p.rival.inject_weevil,
+                );
+                body.spawn(text(
+                    "On: native Evil Weevil drives rival intent. Off: a deterministic rule-based rival. Applies to your next single-player game.",
+                    17.,
+                    ink,
+                ));
+            }
             Tab::Players => {
-                body.spawn(text(if session.network.is_some() { "Multiplayer session" } else { "Single player" },22.,mint));
-                body.spawn(text("AI rivals: 1 · Additional rival counts are not yet available.",17.,ink));
-                body.spawn(button(Click::Preference(Preference::AiCapability),true)).with_child(text(format!("AI capability: {}",["Casual · 3 decisions/cycle","Balanced · 12 decisions/cycle","Thorough · 80 decisions/cycle"][p.rival.capability as usize]),18.,ink));
-                body.spawn(button(Click::Preference(Preference::AiName),true)).with_child(text(format!("AI name: {}",p.rival.name.as_deref().unwrap_or("Specimen name")),18.,ink));
-                if let Some(name) = &settings.edit_ai_name { body.spawn(text(format!("Name: {name}_ · Enter saves · Escape cancels"),18.,mint)); }
-                body.spawn(text("AI changes apply to the next single-player game; saved and server-owned games retain their acknowledged settings.",16.,ink));
-                body.spawn(text("Local encrypted multiplayer remains available through the documented host/join/resume launch options.",17.,ink));
-            },
+                let heading = if session.network.is_some() {
+                    "Multiplayer session"
+                } else {
+                    "Single player"
+                };
+                body.spawn(text(heading, 22., mint));
+                body.spawn(text(
+                    "AI rivals: 1 · Additional rival counts are not yet available.",
+                    17.,
+                    ink,
+                ));
+                let cap_label = [
+                    "Casual · 3 decisions/cycle",
+                    "Balanced · 12 decisions/cycle",
+                    "Thorough · 80 decisions/cycle",
+                ][p.rival.capability as usize];
+                body.spawn(button(Click::Preference(Preference::AiCapability), true))
+                    .with_child(text(format!("AI capability: {cap_label}"), 18., ink));
+                let ai_name = p.rival.name.as_deref().unwrap_or("Specimen name");
+                body.spawn(button(Click::Preference(Preference::AiName), true))
+                    .with_child(text(format!("AI name: {ai_name}"), 18., ink));
+                if let Some(name) = &settings.edit_ai_name {
+                    body.spawn(text(
+                        format!("Name: {name}_ · Enter saves · Escape cancels"),
+                        18.,
+                        mint,
+                    ));
+                }
+                body.spawn(text(
+                    "AI changes apply to the next single-player game; saved and server-owned games retain their acknowledged settings.",
+                    16.,
+                    ink,
+                ));
+                body.spawn(text(
+                    "Local encrypted multiplayer remains available through the documented host/join/resume launch options.",
+                    17.,
+                    ink,
+                ));
+            }
             Tab::Server => {
-                body.spawn(text("Game Server Admin",22.,mint));
-                body.spawn(text("Not connected · Game Server Admin integration is not yet available in this build.",17.,ink));
-                body.spawn(text(if session.network.is_some() { "This game is connected to its multiplayer host. GSA administration is a separate connection." } else { "This is a local single-player session. No public server is started by opening Settings." },17.,ink));
-            },
+                body.spawn(text("Game Server Admin", 22., mint));
+                body.spawn(text(
+                    "Not connected · Game Server Admin integration is not yet available in this build.",
+                    17.,
+                    ink,
+                ));
+                let server_note = if session.network.is_some() {
+                    "This game is connected to its multiplayer host. GSA administration is a separate connection."
+                } else {
+                    "This is a local single-player session. No public server is started by opening Settings."
+                };
+                body.spawn(text(server_note, 17., ink));
+            }
         }
     });
     if !settings.notice.is_empty() {
@@ -750,7 +894,8 @@ mod tests {
             art_pack_path(&dir.join("cytoville-settings.json")),
             dir.join("cytoville-settings.art-pack")
         );
-        assert_ne!(art_pack_path(&dir.join("profile.art-pack")), dir.join("profile.art-pack"));
+        let sidecar_art = art_pack_path(&dir.join("profile.art-pack"));
+        assert_ne!(sidecar_art, dir.join("profile.art-pack"));
         assert_ne!(
             art_pack_path(&dir.join("profile.json")),
             art_pack_path(&dir.join("profile.cfg"))
@@ -782,7 +927,8 @@ mod tests {
         std::fs::remove_file(&sidecar).unwrap();
         std::fs::write(dir.join("settings.art-pack"), "legacy_pack\n").unwrap();
         let migrated = Settings::load(path);
-        assert_eq!(migrated.preferences.art_pack.as_deref(), Some("legacy_pack"));
+        let migrated_pack = migrated.preferences.art_pack.as_deref();
+        assert_eq!(migrated_pack, Some("legacy_pack"));
 
         // custom `.art-pack` settings filename never collides with its sidecar
         let custom = dir.join("profile.art-pack");
@@ -792,7 +938,8 @@ mod tests {
         custom_settings.persist();
         let reloaded = Settings::load(custom);
         assert!(!reloaded.preferences.vsync);
-        assert_eq!(reloaded.preferences.art_pack.as_deref(), Some("papercut_iso"));
+        let reloaded_pack = reloaded.preferences.art_pack.as_deref();
+        assert_eq!(reloaded_pack, Some("papercut_iso"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -878,7 +1025,8 @@ mod tests {
         std::thread::spawn(move || {
             let _ = send.send(write_replacing(Path::new(".."), b"{}", false).is_err());
         });
-        assert_eq!(receive.recv_timeout(std::time::Duration::from_secs(5)), Ok(true));
+        let received = receive.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(received, Ok(true));
     }
 
     /// Holds under any umask: run the test binary under `umask 0400` to see it matter.

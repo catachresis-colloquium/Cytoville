@@ -112,11 +112,9 @@ pub fn draw(root: &mut ChildSpawnerCommands, settings: &Settings) {
         INK,
     ));
     root.spawn(text(tech.limitation, 15., INK));
-    root.spawn(button(
-        Click::ResearchHarness,
-        settings.research_pending.is_none(),
-    ))
-    .with_child(text("Run local research harness · H", 16., MINT));
+    let ready = settings.research_pending.is_none();
+    root.spawn(button(Click::ResearchHarness, ready))
+        .with_child(text("Run local research harness · H", 16., MINT));
     if !settings.research_summary.is_empty() {
         root.spawn(text(&settings.research_summary, 15., INK));
     }
@@ -132,7 +130,8 @@ pub fn draw(root: &mut ChildSpawnerCommands, settings: &Settings) {
         ));
     if settings.contribute {
         root.spawn(text(tech.contribution, 15., INK));
-        root.spawn(text("AI can help explain a paper or draft an experiment. Check original sources and reproduce results; include tool versions and limitations.",14.,INK));
+        let ai_note = "AI can help explain a paper or draft an experiment. Check original sources and reproduce results; include tool versions and limitations.";
+        root.spawn(text(ai_note, 14., INK));
         root.spawn(Node {
             column_gap: Val::Px(8.),
             ..default()
@@ -202,6 +201,10 @@ mod tests {
         while state().is_some() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert_eq!(state(), None, "process {pid} is still there (Z = zombie, never waited for)");
+        assert_eq!(
+            state(),
+            None,
+            "process {pid} is still there (Z = zombie, never waited for)",
+        );
     }
 }

@@ -242,7 +242,8 @@ mod tests {
         let server = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let mut line = String::new();
-            BufReader::new(stream.try_clone().unwrap()).read_line(&mut line).unwrap();
+            let cloned = stream.try_clone().unwrap();
+            BufReader::new(cloned).read_line(&mut line).unwrap();
             let reply = json!({"ok": true, "data": {"seat": 0, "resumeKey": "k",
                 "data": {"contentId": id, "runtime": runtime}}});
             writeln!(&stream, "{reply}").unwrap();
@@ -251,7 +252,8 @@ mod tests {
         let (net, _) = Network::start(address, json!({"op": "join", "session": "s"})).unwrap();
         server.join().unwrap();
         thread::sleep(Duration::from_secs(4));
-        let errors = net.receive.lock().unwrap().try_iter().filter(Result::is_err).count();
+        let recv = net.receive.lock().unwrap();
+        let errors = recv.try_iter().filter(Result::is_err).count();
         assert_eq!(errors, 1, "{errors} errors on the message line in 4 s");
     }
 }
