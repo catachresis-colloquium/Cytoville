@@ -13,3 +13,5 @@ serde_json.workspace = true
 serde.workspace = true
 native-tls = "0.2"
 tempfile = "=3.27.0"
+# Decodes the painted art in assets/art/; already built for Bevy's image support.
+png = "0.18"

@@ -158,5 +158,42 @@ pub fn open_source(selected: usize, project: bool) -> std::io::Result<()> {
     let mut command = std::process::Command::new("open");
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let mut command = std::process::Command::new("xdg-open");
-    command.arg(url).spawn().map(|_| ())
+    launch(command.arg(url)).map(|_| ())
+}
+
+/// Start `command` without waiting for it. A thread waits for it to exit, so a click does not
+/// leave a zombie process behind until the game ends (Unix). Returns its process id.
+fn launch(command: &mut std::process::Command) -> std::io::Result<u32> {
+    let mut child = command.spawn()?;
+    let id = child.id();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A browser launch must not leave a zombie process behind for every click: the opener
+    /// (`xdg-open`, `open`) is waited for once it exits.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launched_opener_is_reaped_when_it_exits() {
+        let pid = launch(&mut std::process::Command::new("true")).unwrap();
+        let state = || {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|s| {
+                    s.rsplit_once(')')
+                        .and_then(|(_, rest)| rest.trim_start().chars().next())
+                })
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while state().is_some() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(state(), None, "process {pid} is still there (Z = zombie, never waited for)");
+    }
 }
