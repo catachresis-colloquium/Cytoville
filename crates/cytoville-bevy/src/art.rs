@@ -426,7 +426,7 @@ pub struct Layout {
     pub plate_opacity: f32,
     /// Side of the cell marker that travels the map.
     pub marker: u32,
-    /// Side of the big portrait in the map's corner.
+    /// Parsed and validated for `layout.json` compatibility (no map corner portrait is drawn).
     pub portrait: u32,
     /// Defaults for every building (for example one shared width and anchor for an isometric set).
     pub all: Placement,
@@ -579,16 +579,30 @@ fn default_width(id: &str) -> u32 {
 struct Stamp {
     modified: SystemTime,
     len: u64,
-    hash: u64,
+    hash: Option<u64>,
     #[cfg(unix)]
     identity: (u64, u64),
 }
 
+fn same_meta(prev: Stamp, next: Stamp) -> bool {
+    Stamp {
+        hash: prev.hash,
+        ..next
+    } == prev
+}
+
 struct Entry {
+    disk_path: PathBuf,
     stamp: Stamp,
     picture: Option<Arc<Picture>>,
     failed_stamp: Option<Stamp>,
     last_used: u64,
+}
+
+struct PendingEntry {
+    rel: String,
+    disk_path: PathBuf,
+    meta: fs::Metadata,
 }
 
 fn cap_for(rel: &str) -> usize {
@@ -601,8 +615,18 @@ fn cap_for(rel: &str) -> usize {
     }
 }
 
+fn subdir_index(rel: &str) -> Option<usize> {
+    let (sub, _) = rel.split_once('/')?;
+    SUBDIRS.iter().position(|dir| *dir == sub)
+}
+
+fn in_scanned_subdir(key: &str, scanned: &[bool; SUBDIRS.len()]) -> bool {
+    subdir_index(key).is_some_and(|i| scanned[i])
+}
+
 /// Aggregate polling budgets so a huge or densely populated pack cannot stall the update thread.
 const MAX_PACK_FILES: usize = 512;
+const MAX_SCAN_ENTRIES: usize = 2048;
 const MAX_POLL_HASH_BYTES: u64 = 16 << 20;
 
 /// Fingerprint a regular file up to `max_bytes`, detecting replacements that keep the same
@@ -614,8 +638,8 @@ fn file_stamp(path: &Path, meta: &fs::Metadata, max_bytes: u64) -> std::io::Resu
     }
     let modified = meta.modified()?;
     let len = meta.len();
-    let mut hash = 0xcbf29ce484222325u64;
-    if len <= max_bytes && max_bytes > 0 {
+    let hash = if len <= max_bytes && max_bytes > 0 {
+        let mut digest = 0xcbf29ce484222325u64;
         let mut reader = fs::File::open(path)?.take(max_bytes.saturating_add(1));
         let mut buf = [0u8; 16384];
         let mut total = 0u64;
@@ -629,11 +653,14 @@ fn file_stamp(path: &Path, meta: &fs::Metadata, max_bytes: u64) -> std::io::Resu
                 break;
             }
             for &byte in &buf[..n] {
-                hash ^= byte as u64;
-                hash = hash.wrapping_mul(0x100000001b3);
+                digest ^= byte as u64;
+                digest = digest.wrapping_mul(0x100000001b3);
             }
         }
-    }
+        Some(digest)
+    } else {
+        None
+    };
     #[cfg(unix)]
     let identity = {
         use std::os::unix::fs::MetadataExt;
@@ -654,6 +681,7 @@ pub struct Library {
     entries: BTreeMap<String, Entry>,
     generation: u64,
     use_tick: u64,
+    hash_cursor: usize,
     layout: Arc<Layout>,
     layout_stamp: Option<Stamp>,
     /// The directory the entries were read from.
@@ -692,18 +720,23 @@ impl Library {
     /// Pictures are decoded on demand into a pack-wide byte budget. When `dir` is
     /// a different directory (another art pack), nothing of the old one is kept.
     pub fn refresh_in(&mut self, dir: Option<&Path>) -> bool {
+        self.refresh_with_budget(dir, MAX_POLL_HASH_BYTES)
+    }
+
+    fn refresh_with_budget(&mut self, dir: Option<&Path>, poll_hash_budget: u64) -> bool {
         let mut switched = false;
         if self.dir.as_deref() != dir {
             switched = !self.entries.is_empty() || self.layout_stamp.is_some();
             self.entries.clear();
+            self.hash_cursor = 0;
             self.layout = Arc::new(Layout::default());
             self.layout_stamp = None;
             self.dir = dir.map(Path::to_path_buf);
         }
-        let mut seen: BTreeMap<String, Stamp> = BTreeMap::new();
+        let mut seen: BTreeMap<String, (PathBuf, Stamp)> = BTreeMap::new();
         let mut scanned_subdirs = [true; SUBDIRS.len()];
-        let mut total_files = 0usize;
-        let mut hash_budget = MAX_POLL_HASH_BYTES;
+        let mut pending: Vec<PendingEntry> = Vec::new();
+        let mut total_scanned = 0usize;
         if let Some(dir) = dir {
             for (idx, sub) in SUBDIRS.iter().enumerate() {
                 let subdir = dir.join(sub);
@@ -726,27 +759,46 @@ impl Library {
                         continue;
                     }
                 };
-                let mut candidates = Vec::new();
+                let remaining = MAX_PACK_FILES.saturating_sub(pending.len());
+                if remaining == 0 || total_scanned >= MAX_SCAN_ENTRIES {
+                    scanned_subdirs[idx] = false;
+                    continue;
+                }
+                let mut candidates: BTreeMap<String, (PathBuf, bool)> = BTreeMap::new();
                 for entry in files {
+                    if total_scanned >= MAX_SCAN_ENTRIES {
+                        scanned_subdirs[idx] = false;
+                        break;
+                    }
+                    total_scanned += 1;
                     let Ok(file) = entry else {
                         scanned_subdirs[idx] = false;
                         continue;
                     };
                     let path = file.path();
-                    let is_png = path
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .is_some_and(|e| e.eq_ignore_ascii_case("png"));
-                    if !is_png {
-                        continue;
-                    }
-                    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
                         continue;
                     };
-                    candidates.push((name.to_string(), path));
+                    if !ext.eq_ignore_ascii_case("png") {
+                        continue;
+                    }
+                    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    let canonical = format!("{stem}.png");
+                    let exact = ext == "png";
+                    let replace = candidates
+                        .get(&canonical)
+                        .is_none_or(|(_, prev_exact)| exact && !*prev_exact);
+                    if replace {
+                        candidates.insert(canonical, (path, exact));
+                        if candidates.len() > remaining {
+                            scanned_subdirs[idx] = false;
+                            candidates.pop_last();
+                        }
+                    }
                 }
-                candidates.sort_by(|a, b| a.0.cmp(&b.0));
-                for (name, path) in candidates {
+                for (name, (path, _)) in candidates {
                     let meta = match fs::symlink_metadata(&path) {
                         Ok(meta) => meta,
                         Err(e) if e.kind() == ErrorKind::NotFound => continue,
@@ -758,26 +810,62 @@ impl Library {
                     if meta.file_type().is_symlink() || !meta.is_file() {
                         continue;
                     }
-                    if total_files >= MAX_PACK_FILES {
+                    if pending.len() >= MAX_PACK_FILES {
                         scanned_subdirs[idx] = false;
                         break;
                     }
-                    total_files += 1;
-                    let limit = if meta.len() <= hash_budget {
-                        meta.len()
-                    } else {
-                        0
-                    };
-                    match file_stamp(&path, &meta, limit) {
-                        Ok(Some(stamp)) => {
+                    pending.push(PendingEntry {
+                        rel: format!("{sub}/{name}"),
+                        disk_path: path,
+                        meta,
+                    });
+                }
+            }
+        }
+        let count = pending.len();
+        if count > 0 {
+            let start = self.hash_cursor % count;
+            let mut next_cursor = start;
+            let mut first_unhashed = None;
+            let mut hashed_any = false;
+            let mut hash_budget = poll_hash_budget;
+            for offset in 0..count {
+                let pos = (start + offset) % count;
+                let item = &pending[pos];
+                let len = item.meta.len();
+                let wants_hash = len <= hash_budget;
+                let limit = if wants_hash { len } else { 0 };
+                match file_stamp(&item.disk_path, &item.meta, limit) {
+                    Ok(Some(mut stamp)) => {
+                        if wants_hash {
                             hash_budget = hash_budget.saturating_sub(limit);
-                            seen.insert(format!("{sub}/{name}"), stamp);
+                            next_cursor = (pos + 1) % count;
+                            hashed_any = true;
+                        } else {
+                            if len <= poll_hash_budget && first_unhashed.is_none() {
+                                first_unhashed = Some(pos);
+                            }
+                            if let Some(prev) = self.entries.get(&item.rel)
+                                && same_meta(prev.stamp, stamp)
+                            {
+                                stamp.hash = prev.stamp.hash;
+                            }
                         }
-                        Ok(None) => {}
-                        Err(e) if e.kind() == ErrorKind::NotFound => {}
-                        Err(_) => scanned_subdirs[idx] = false,
+                        seen.insert(item.rel.clone(), (item.disk_path.clone(), stamp));
+                    }
+                    Ok(None) => {}
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    Err(_) => {
+                        if let Some(idx) = subdir_index(&item.rel) {
+                            scanned_subdirs[idx] = false;
+                        }
                     }
                 }
+            }
+            if let Some(pos) = first_unhashed {
+                self.hash_cursor = pos;
+            } else if hashed_any {
+                self.hash_cursor = next_cursor;
             }
         }
         let mut changed = switched;
@@ -820,14 +908,8 @@ impl Library {
             .entries
             .keys()
             .filter(|k| {
-                !seen.contains_key(*k)
-                    && (dir.is_none()
-                        || SUBDIRS
-                            .iter()
-                            .enumerate()
-                            .any(|(i, sub)| {
-                                scanned_subdirs[i] && k.starts_with(&format!("{sub}/"))
-                            }))
+                let covered = dir.is_none() || in_scanned_subdir(k, &scanned_subdirs);
+                covered && !seen.contains_key(*k)
             })
             .cloned()
             .collect();
@@ -836,21 +918,23 @@ impl Library {
                 changed |= removed.picture.is_some() || removed.failed_stamp.is_none();
             }
         }
-        for (rel, stamp) in seen {
-            let same = self.entries.get(&rel).is_some_and(|e| e.stamp == stamp);
-            if same {
+        for (rel, (disk_path, stamp)) in seen {
+            if let Some(prev) = self.entries.get(&rel)
+                && prev.stamp == stamp
+                && prev.disk_path == disk_path
+            {
                 continue;
             }
-            if self.entries.get(&rel).is_some_and(|e| e.picture.is_some()) {
-                let fresh = dir
-                    .and_then(|d| load(&d.join(&rel), cap_for(&rel)))
-                    .map(Arc::new);
+            let was_decoded = self.entries.get(&rel).is_some_and(|e| e.picture.is_some());
+            if was_decoded {
+                let fresh = load(&disk_path, cap_for(&rel)).map(Arc::new);
                 match fresh {
                     Some(pic) if pic.rgba.len() <= MAX_PACK_DECODED_BYTES => {
                         self.evict_to_fit(pic.rgba.len(), &rel);
                         self.use_tick += 1;
                         let tick = self.use_tick;
                         if let Some(entry) = self.entries.get_mut(&rel) {
+                            entry.disk_path = disk_path;
                             entry.stamp = stamp;
                             entry.picture = Some(pic);
                             entry.failed_stamp = None;
@@ -860,15 +944,24 @@ impl Library {
                     }
                     _ => {
                         if let Some(entry) = self.entries.get_mut(&rel) {
+                            entry.disk_path = disk_path;
                             entry.stamp = stamp;
                             entry.failed_stamp = Some(stamp);
                         }
                     }
                 }
+            } else if let Some(entry) = self.entries.get_mut(&rel)
+                && entry.disk_path == disk_path
+                && entry.stamp.hash.is_none()
+                && entry.failed_stamp.is_none()
+                && same_meta(entry.stamp, stamp)
+            {
+                entry.stamp = stamp;
             } else {
                 self.entries.insert(
                     rel,
                     Entry {
+                        disk_path,
                         stamp,
                         picture: None,
                         failed_stamp: None,
@@ -884,10 +977,21 @@ impl Library {
         changed
     }
 
+    pub fn has_entry(&self, rel: &str) -> bool {
+        self.entries
+            .get(rel)
+            .is_some_and(|e| e.failed_stamp != Some(e.stamp))
+    }
+
     pub fn get(&mut self, rel: &str) -> Option<Arc<Picture>> {
-        let (stamp, existing, failed) = {
+        let (disk_path, stamp, existing, failed) = {
             let entry = self.entries.get(rel)?;
-            (entry.stamp, entry.picture.clone(), entry.failed_stamp)
+            (
+                entry.disk_path.clone(),
+                entry.stamp,
+                entry.picture.clone(),
+                entry.failed_stamp,
+            )
         };
         if let Some(pic) = existing {
             self.use_tick += 1;
@@ -900,8 +1004,7 @@ impl Library {
         if failed == Some(stamp) {
             return None;
         }
-        let path = self.dir.as_ref()?.join(rel);
-        match load(&path, cap_for(rel)).map(Arc::new) {
+        match load(&disk_path, cap_for(rel)).map(Arc::new) {
             Some(pic) if pic.rgba.len() <= MAX_PACK_DECODED_BYTES => {
                 self.evict_to_fit(pic.rgba.len(), rel);
                 self.use_tick += 1;
@@ -948,6 +1051,7 @@ impl Default for Library {
             entries: BTreeMap::new(),
             generation: 0,
             use_tick: 0,
+            hash_cursor: 0,
             layout: Arc::new(Layout::default()),
             layout_stamp: None,
             dir: None,
@@ -1022,9 +1126,9 @@ const MAX_MANIFEST_BYTES: u64 = 64 << 10;
 /// The manifest of the pack in `dir`, if it has a readable one.
 pub fn manifest(dir: &Path) -> Option<Manifest> {
     let path = dir.join(MANIFEST);
-    // A regular file only: opening a FIFO waits for a writer, and a device never ends.
-    let meta = fs::metadata(&path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
+    // A regular file only: opening a FIFO waits for a writer, and a symlink must not escape.
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
         return None;
     }
     let mut bytes = Vec::new();
@@ -1075,7 +1179,8 @@ impl Pack {
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {
-    a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+    let cans = (fs::canonicalize(a), fs::canonicalize(b));
+    a == b || matches!(cans, (Ok(x), Ok(y)) if x == y)
 }
 
 /// Every pack the player can switch to, in this order: the folders of `root` that have a
@@ -1218,10 +1323,13 @@ pub fn current_index(packs: &[Pack]) -> Option<usize> {
 fn index_of(packs: &[Pack], dir: Option<&Path>) -> Option<usize> {
     // The very path first: a link to a pack is listed too, and finding the first of the two from
     // the second would make F7 go to the second for ever.
-    packs.iter().position(|p| p.dir.as_deref() == dir).or_else(|| {
-        let same = |p: &Pack| matches!((&p.dir, dir), (Some(a), Some(b)) if same_dir(a, b));
-        packs.iter().position(same)
-    })
+    packs
+        .iter()
+        .position(|p| p.dir.as_deref() == dir)
+        .or_else(|| {
+            let same = |p: &Pack| matches!((&p.dir, dir), (Some(a), Some(b)) if same_dir(a, b));
+            packs.iter().position(same)
+        })
 }
 
 /// The next (or previous) of `len` packs after `current`; from a pack that is not in the
@@ -1270,6 +1378,11 @@ fn library() -> &'static Mutex<Library> {
         library.refresh_in(find_dir().as_deref());
         Mutex::new(library)
     })
+}
+
+/// Whether `rel` is available in the active art pack (without decoding it).
+pub fn has(rel: &str) -> bool {
+    library().lock().is_ok_and(|l| l.has_entry(rel))
 }
 
 /// The painted picture at `rel` (for example `specimens/amoeba.png`), if any.
@@ -1902,7 +2015,10 @@ mod tests {
             r#"{"marker": 70, "buildings": {"gym": {"w": 4000000000}}}"#,
             r#"{"marker": 0}"#,
             r#"{"marker": 70, "roads": {"width": 1e9}}"#,
-            r#"{"marker": 70, "roads": {"grid": true, "routes": {"university|home": [[0, 0], [3e38, 0]]}}}"#,
+            concat!(
+                r#"{"marker": 70, "roads": {"grid": true,"#,
+                r#" "routes": {"university|home": [[0, 0], [3e38, 0]]}}}"#,
+            ),
             r#"{"marker": 70, "nodes": {"home": [3e38, 5]}}"#,
             r#"{"marker": 70, "debug": {"show": true, "bases": {"home": [[0, 0], [0, 3e38]]}}}"#,
         ]
@@ -1924,17 +2040,19 @@ mod tests {
         library.refresh_in(Some(&dir));
         assert_eq!(library.layout.marker, 48, "read a 5 MiB layout");
         // the shapes real packs use are still read
-        fs::write(
-            dir.join("layout.json"),
-            br#"{"node_icon": 84, "marker": 80, "portrait": 190, "icon_opacity": 0.6, "plate_opacity": 0.4,
-                "roads": {"grid": true, "under": true, "width": 8, "handle": 0.26,
-                          "routes": {"university|home": [[148.5, 176.4], [300, 250], [534.6, 398.3]]}},
-                "all": {"w": 323, "ax": 0.5, "ay": 0.7292},
-                "buildings": {"home": {"x": 534.6, "y": 398.3, "z": 4}, "gym": {"dx": -12, "dy": 30}},
-                "nodes": {"home": [52.2, 44.3]}, "plates": {"gym": {"dx": 4.5, "dy": -3}},
-                "debug": {"show": false, "bases": {"home": [[530.9, 365.3], [586.9, 393.3], [530.9, 421.4]]}}}"#,
-        )
-        .unwrap();
+        let valid_layout = concat!(
+            r#"{"node_icon": 84, "marker": 80, "portrait": 190,"#,
+            r#" "icon_opacity": 0.6, "plate_opacity": 0.4,"#,
+            r#" "roads": {"grid": true, "under": true, "width": 8, "handle": 0.26,"#,
+            r#" "routes": {"university|home": [[148.5, 176.4], [300, 250], [534.6, 398.3]]}},"#,
+            r#" "all": {"w": 323, "ax": 0.5, "ay": 0.7292},"#,
+            r#" "buildings": {"home": {"x": 534.6, "y": 398.3, "z": 4},"#,
+            r#" "gym": {"dx": -12, "dy": 30}},"#,
+            r#" "nodes": {"home": [52.2, 44.3]}, "plates": {"gym": {"dx": 4.5, "dy": -3}},"#,
+            r#" "debug": {"show": false,"#,
+            r#" "bases": {"home": [[530.9, 365.3], [586.9, 393.3], [530.9, 421.4]]}}}"#,
+        );
+        fs::write(dir.join("layout.json"), valid_layout.as_bytes()).unwrap();
         library.refresh_in(Some(&dir));
         assert_eq!((library.layout.marker, library.layout.node_icon), (80, 84));
         let _ = fs::remove_dir_all(&dir);
@@ -2180,6 +2298,77 @@ mod tests {
             }];
             assert_eq!(resolve("crates", &shadowed).unwrap().name, "Listed");
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_manifest_is_ignored() {
+        let dir = scratch("manifest-symlink");
+        let outside = dir.join("outside.json");
+        fs::write(&outside, br#"{"name": "Escaped"}"#).unwrap();
+        let pack = dir.join("pack");
+        fs::create_dir_all(&pack).unwrap();
+        std::os::unix::fs::symlink(&outside, pack.join(MANIFEST)).unwrap();
+        assert_eq!(manifest(&pack), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn uppercase_png_extension_is_loaded_under_lowercase_key() {
+        let dir = scratch("upper-png");
+        let pic = dir.join("specimens/amoeba.PNG");
+        write_png(&pic, 1, 1, png::ColorType::Rgba, &[11, 22, 33, 255]);
+        let mut library = Library::default();
+        assert!(library.refresh_in(Some(&dir)));
+        assert!(library.has_entry("specimens/amoeba.png"));
+        let loaded = library.get("specimens/amoeba.png").unwrap();
+        assert_eq!(loaded.rgba, [11, 22, 33, 255]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hash_budget_rotates_across_polls() {
+        let dir = scratch("hash-rotate");
+        let a = dir.join("specimens/a.png");
+        let b = dir.join("specimens/b.png");
+        write_png(&a, 1, 1, png::ColorType::Rgba, &[1, 2, 3, 255]);
+        write_png(&b, 1, 1, png::ColorType::Rgba, &[10, 20, 30, 255]);
+        let len_a = fs::metadata(&a).unwrap().len();
+        let len_b = fs::metadata(&b).unwrap().len();
+        let time_b = fs::metadata(&b).unwrap().modified().unwrap();
+        let budget = len_a.max(len_b);
+        let mut library = Library::default();
+        assert!(library.refresh_with_budget(Some(&dir), budget));
+        let loaded_b = library.get("specimens/b.png").unwrap();
+        assert_eq!(loaded_b.rgba, [10, 20, 30, 255]);
+
+        // Overwrite `b` in place with matching length and timestamp after `a` spent poll 1's budget.
+        write_png(&b, 1, 1, png::ColorType::Rgba, &[11, 21, 31, 255]);
+        assert_eq!(fs::metadata(&b).unwrap().len(), len_b);
+        fs::File::options()
+            .write(true)
+            .open(&b)
+            .unwrap()
+            .set_modified(time_b)
+            .unwrap();
+        assert!(library.refresh_with_budget(Some(&dir), budget));
+        let reloaded_b = library.get("specimens/b.png").unwrap();
+        assert_eq!(reloaded_b.rgba, [11, 21, 31, 255]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dense_folder_bounds_scanned_candidates() {
+        let dir = scratch("dense");
+        let sub = dir.join("buildings");
+        fs::create_dir_all(&sub).unwrap();
+        for i in 0..=MAX_PACK_FILES {
+            fs::write(sub.join(format!("b{i:04}.png")), b"").unwrap();
+        }
+        let mut library = Library::default();
+        assert!(library.refresh_in(Some(&dir)));
+        assert_eq!(library.entries.len(), MAX_PACK_FILES);
         let _ = fs::remove_dir_all(&dir);
     }
 }

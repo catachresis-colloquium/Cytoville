@@ -50,7 +50,7 @@ Every field is optional; the game has built-in defaults and reads the file again
 
 * `node_icon`: side of the small icon on each node, in map pixels (the map is 1024 x 900).
 * `icon_opacity`, `plate_opacity` (0 to 1, defaults 1 and 0.92): how solid the node icon and the dark plate behind it are; lower them to let the building behind show through.
-* `marker`, `portrait`: side of the travelling cell marker and the corner portrait, in screen pixels (defaults 48 and 130). Thin, low-contrast cells (a dark-field euglena) want bigger ones.
+* `marker`: side of the travelling cell marker, in screen pixels (default 48). Thin, low-contrast cells (a dark-field euglena) want a bigger one (`portrait` is kept for older `layout.json` files and ignored).
 * `nodes`: where each district's node stands (icon, name plate, roads, travelling cells), `{ "id": [x, y] }` in percent of the map. An isometric layout uses it to put every node on its building's front base, so each road ends at a building.
 * `roads`: `grid` (default false) draws the roads on the isometric ground: curves that leave and arrive along the two ground axes (2:1 slopes), stroked with ground-plane circles so they foreshorten, with kerbs and dashed centre lines. `under` draws them beneath the buildings (a road behind a building is hidden); `width` is half the road's width on the ground in map pixels (default 8); `handle` how loosely the curve swings (0.2 tight, 0.5 loose, default 0.36).
   `routes` gives finished roads, `"a|b": [[x, y], ...]` in map pixels (a layout planner routes them around the buildings' footprints along the ground lattice); a road without a route uses the curve.
@@ -64,16 +64,24 @@ Every field is optional; the game has built-in defaults and reads the file again
 == Behaviour worth knowing
 
 * A file that cannot be read (a half-written upload) keeps the last good picture
-  and is tried again as soon as its size or time changes. Write to a temporary
-  name and rename it into place to avoid even that.
+  and is tried again as soon as its size, timestamp, inode, or content changes. Write
+  to a temporary name and rename it into place to avoid even that.
+* Polling checks at most 512 pictures (from up to 2048 directory entries across the
+  five subfolders), rotating a 16 MiB per-poll content-hash budget across files so
+  even identical-size, identical-timestamp overwrites are spotted over successive
+  polls without stalling the frame loop.
+* Pictures are decoded on demand into a 96 MiB decoded-RGBA cache with LRU eviction
+  (with decoded RGBA above 96 MiB rejected).
+* Case-insensitive `.png` / `.PNG` extensions are normalized to lowercase keys inside
+  the pack.
 * The same holds for a `layout.json` the map cannot draw safely: over 4 MiB, a
   size (`node_icon`, `marker`, `portrait`, `w`) outside 1 to 4096, a position
   beyond 4096 map pixels or 400 percent, `width` over 64, `handle` over 4, a
   route or outline of more than 1024 points, or a route longer than 20000 map
   pixels. The last good layout stays.
-* Symbolic links inside the folder are skipped, both pictures and the five
-  subfolders (`city`, `buildings`, ...): copy files in rather than linking them.
-  The folder itself may be a link.
+* Symbolic links inside the folder are skipped for pictures, `layout.json`,
+  `pack.json`, and the five subfolders (`city`, `buildings`, ...): copy regular files
+  in rather than linking them. The pack folder itself may be a link.
 * `CYTOVILLE_ART=/some/folder` reads from another folder; `CYTOVILLE_ART=off`
   turns painted art off. Otherwise the first existing `assets/art` next to the
   working directory, the executable or the source tree is used.

@@ -106,8 +106,8 @@ pub fn plates(content: &Content) -> std::collections::HashMap<String, Vec2> {
     let sites: Vec<PlateSite> = ids
         .iter()
         .map(|id| {
-            let has_building = crate::art::get(&crate::art::building(id)).is_some();
-            let has_district = crate::art::get(&crate::art::district(id)).is_some();
+            let has_building = crate::art::has(&crate::art::building(id));
+            let has_district = crate::art::has(&crate::art::district(id));
             let icon = node_icon_half_from(has_building, has_district, &layout);
             PlateSite {
                 node: destination(id, content),
@@ -935,13 +935,18 @@ impl Artwork {
         }
         let mut scenery = Vec::new();
         for (order, id) in c.location_order.iter().enumerate() {
-            if let Some(picture) = crate::art::get(&crate::art::building(id)) {
-                scenery.push((layout.building(id), order, point(id), picture));
+            if crate::art::has(&crate::art::building(id)) {
+                scenery.push((layout.building(id), order, id.as_str(), point(id)));
             }
         }
         // back to front: `z` first (an isometric city sorts by ground depth), then the location order
         scenery.sort_by_key(|(spec, order, _, _)| (spec.z, *order));
-        for (spec, _, node, picture) in &scenery {
+        let mut drawn_buildings = std::collections::HashSet::new();
+        for (spec, _, id, node) in &scenery {
+            let Some(picture) = crate::art::get(&crate::art::building(id)) else {
+                continue;
+            };
+            drawn_buildings.insert(*id);
             let w = spec.w as usize;
             let at = match (spec.x, spec.y) {
                 (Some(x), Some(y)) => Vec2::new(x, y),
@@ -972,7 +977,7 @@ impl Artwork {
             // A painted district (`assets/art/districts/<id>.png`). With a painted building behind
             // it, it is a small node icon on a dark plate; on its own it replaces the node as before.
             if let Some(picture) = crate::art::get(&crate::art::district(id)) {
-                if crate::art::get(&crate::art::building(id)).is_some() {
+                if drawn_buildings.contains(id.as_str()) {
                     let size = layout.node_icon as usize;
                     let half = (size / 2) as i32;
                     // A dark plate under the icon (painted node icons carry their own ring).
@@ -1209,7 +1214,8 @@ pub fn animate(
             p
         };
         let target = in_lane(destination(location, &s.runtime.content));
-        let journey = motion.0[marker.0].get_or_insert_with(|| Journey::new_at(target, generation));
+        let slot = &mut motion.0[marker.0];
+        let journey = slot.get_or_insert_with(|| Journey::new_at(target, generation));
         if settings.preferences.reduced_motion {
             *journey = Journey::new_at(target, generation);
         }
@@ -1334,10 +1340,9 @@ mod tests {
         let mut seen = vec![first_hop];
         assert_eq!(journey.path[0], a, "the journey starts where the cell was");
         assert!(seen[0].distance(a) < 1.);
+        let unexpected = |_, _| panic!("planned once per destination");
         for _ in 0..400 {
-            seen.push(journey.advance_by(c, 1. / 60., |_, _| {
-                panic!("planned once per destination")
-            }));
+            seen.push(journey.advance_by(c, 1. / 60., unexpected));
         }
         assert_eq!(*seen.last().unwrap(), c, "ends exactly on the destination");
         let mut longest_hop: f32 = 0.;
@@ -1515,9 +1520,8 @@ mod tests {
     fn active_journey_replans_when_road_artwork_changes() {
         let mut journey = Journey::new_at(Vec2::ZERO, 1);
         let goal = Vec2::new(10., 0.);
-        journey.advance_for(goal, 0.05, 1, |from, _| {
-            Some(vec![from, Vec2::new(5., 4.), goal])
-        });
+        let route = |from, _| Some(vec![from, Vec2::new(5., 4.), goal]);
+        journey.advance_for(goal, 0.05, 1, route);
         assert!(journey.elapsed < journey.duration);
         let mid = journey.current;
         // Road artwork changes while still en route to the same destination.

@@ -298,21 +298,26 @@ impl Settings {
     }
     fn persist(&mut self) {
         if let Some(path) = &self.path {
+            let art_pack = self.preferences.art_pack.as_deref();
             let result = serde_json::to_vec_pretty(&self.preferences)
                 .map_err(std::io::Error::other)
                 .and_then(|bytes| write_replacing(path, &bytes, false))
-                .and_then(|()| match &self.preferences.art_pack {
-                    Some(id) => {
-                        write_replacing(&art_pack_path(path), format!("{id}\n").as_bytes(), false)
-                    }
-                    None => Ok(()),
-                });
+                .and_then(|()| save_art_pack(path, art_pack));
             if let Err(error) = result {
                 self.notice =
                     format!("Settings apply for this session but could not be saved: {error}");
             }
         }
     }
+}
+
+fn save_art_pack(settings: &Path, pack: Option<&str>) -> std::io::Result<()> {
+    let Some(id) = pack else {
+        return Ok(());
+    };
+    let path = art_pack_path(settings);
+    let body = format!("{id}\n");
+    write_replacing(&path, body.as_bytes(), false)
 }
 
 /// The file beside the settings file that holds the art pack choice:

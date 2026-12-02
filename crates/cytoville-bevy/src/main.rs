@@ -817,8 +817,8 @@ fn keyboard(
         command(&mut s, GameCommand::EndTurn);
     }
     // On the title screen there is no game to go back to; while saving locally, keep state steady.
-    if keys.just_pressed(KeyCode::Escape) && s.network.is_none() && s.started && !s.local.is_some()
-    {
+    let can_toggle = s.network.is_none() && s.started && !s.local.is_some();
+    if keys.just_pressed(KeyCode::Escape) && can_toggle {
         s.menu = !s.menu;
         s.dirty = true;
     }
@@ -1029,8 +1029,12 @@ fn render(
     let city_image = (!s.menu).then(|| artwork.get(c, &mut images));
     // Painted organelle icons (`assets/art/organelles/<id>.png`), if any.
     let organelle_icons: Vec<(String, Handle<Image>)> = if s.inspect {
+        let total_pages = a.organelles.len().div_ceil(4).max(1);
+        let page = s.page.min(total_pages - 1);
         a.organelles
             .iter()
+            .skip(page * 4)
+            .take(4)
             .filter_map(|id| {
                 icons
                     .get(&art::organelle(id), 64, &mut images)
@@ -1132,7 +1136,8 @@ fn render(
                             for (i, id) in c.scenario_order.iter().enumerate() {
                                 let mark = if s.scenario == i { "● " } else { "" };
                                 let sc = &c.scenarios[id];
-                                let label = format!("{mark}{} · {} cycles", sc.name, sc.turn_limit);
+                                let cycles = sc.turn_limit;
+                                let label = format!("{mark}{} · {cycles} cycles", sc.name);
                                 choices
                                     .spawn(button(Click::Scenario(i), true))
                                     .with_child(text(label, 18.0, ui_ink));
@@ -1352,7 +1357,7 @@ fn render(
                             BackgroundColor(Color::NONE),
                             BorderColor::all(Color::NONE),
                         ));
-                        let has_art = art::get(&art::building(id)).is_some();
+                        let has_art = art::has(&art::building(id));
                         let here = a.location == *id;
                         let plate_bg = match (has_art, here) {
                             (true, true) => Color::srgba(0.10, 0.29, 0.27, 0.62),
@@ -1577,7 +1582,8 @@ fn render(
                                         .with_child(text("←", 18.0, ui_ink));
                                     let page_label = format!("{} / {pages}", page + 1);
                                     row.spawn(text(page_label, 16.0, ui_ink));
-                                    row.spawn(button(Click::Page((page + 1).min(pages - 1)), true))
+                                    let next = Click::Page((page + 1).min(pages - 1));
+                                    row.spawn(button(next, true))
                                         .with_child(text("→", 18.0, ui_ink));
                                 });
                         }
@@ -2328,7 +2334,8 @@ mod tests {
         let path = dir.join("connection.json");
         std::fs::write(&path, b"old").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let ticket = serde_json::json!({"server": "tls://example:4280", "request": {"key": "secret"}});
+        let req = serde_json::json!({"key": "secret"});
+        let ticket = serde_json::json!({"server": "tls://example:4280", "request": req});
         save_ticket(path.to_str().unwrap(), &ticket).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "ticket mode {:o}", mode & 0o777);
@@ -2472,7 +2479,8 @@ mod tests {
             assert!(result.is_err(), "resume file {name}: no message");
         }
         let missing = missing.to_str().unwrap().to_string();
-        assert!(outcome(&|| read_resume_ticket(&missing).map(|_| ())).is_err());
+        let res = outcome(&|| read_resume_ticket(&missing).map(|_| ()));
+        assert!(res.is_err());
         let good = file(
             "good.json",
             r#"{"server": "127.0.0.1:4280", "request": {"op": "resume", "key": "k"}}"#,
@@ -2526,7 +2534,8 @@ mod tests {
             .resource_mut::<ButtonInput<KeyCode>>()
             .press(KeyCode::F5);
         app.update();
-        assert!(app.world().resource::<Session>().local.finish().unwrap().is_some());
+        let queued = app.world().resource::<Session>().local.finish().unwrap();
+        assert!(queued.is_some());
         assert_ne!(std::fs::read(&path).unwrap(), b"earlier game");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2582,7 +2591,8 @@ mod tests {
             .resource_mut::<ButtonInput<KeyCode>>()
             .press(KeyCode::F5);
         app.update();
-        assert!(app.world().resource::<Session>().local.finish().unwrap().is_some());
+        let queued = app.world().resource::<Session>().local.finish().unwrap();
+        assert!(queued.is_some());
         assert_ne!(std::fs::read(&path).unwrap(), b"earlier game");
         let _ = std::fs::remove_dir_all(&dir);
     }
