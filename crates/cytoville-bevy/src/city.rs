@@ -77,11 +77,7 @@ const PLATE_H: f32 = 7.;
 const PLATE_GAP: f32 = 1.;
 
 /// Half the side (in map pixels) of what is drawn at a district node.
-fn node_icon_half_from(
-    has_building: bool,
-    has_district: bool,
-    layout: &crate::art::Layout,
-) -> f32 {
+fn node_icon_half_from(has_building: bool, has_district: bool, layout: &crate::art::Layout) -> f32 {
     if has_building && has_district {
         layout.node_icon as f32 / 2.
     } else if has_district {
@@ -163,8 +159,7 @@ fn place_plates(sites: &[PlateSite], side: bool) -> Vec<Vec2> {
     let mut placed: Vec<Option<Vec2>> = sites
         .iter()
         .map(|s| {
-            (!side || s.spec.is_some())
-                .then(|| plate_at(s.node, s.below, s.icon.x, side, s.spec))
+            (!side || s.spec.is_some()).then(|| plate_at(s.node, s.below, s.icon.x, side, s.spec))
         })
         .collect();
     for (k, s) in sites.iter().enumerate() {
@@ -340,8 +335,7 @@ fn flat_curve_points(from: Vec2, to: Vec2, bend: f32) -> Vec<Vec2> {
 /// drawing and travel share the exact same path.
 fn normalize_route(mut line: Vec<Vec2>, at_a: Vec2, at_b: Vec2) -> Vec<Vec2> {
     if let (Some(&first), Some(&last)) = (line.first(), line.last())
-        && first.distance(at_b) + last.distance(at_a)
-            < first.distance(at_a) + last.distance(at_b)
+        && first.distance(at_b) + last.distance(at_a) < first.distance(at_a) + last.distance(at_b)
     {
         line.reverse();
     }

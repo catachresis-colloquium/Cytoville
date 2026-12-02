@@ -705,9 +705,7 @@ impl Library {
                 .filter(|(k, e)| k.as_str() != keep && e.picture.is_some())
                 .min_by_key(|(_, e)| e.last_used)
                 .map(|(k, _)| k.clone());
-            let Some(key) = victim else {
-                break;
-            };
+            let Some(key) = victim else { break; };
             if let Some(e) = self.entries.get_mut(&key) {
                 e.picture = None;
             }

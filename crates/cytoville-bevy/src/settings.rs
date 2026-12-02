@@ -312,9 +312,7 @@ impl Settings {
 }
 
 fn save_art_pack(settings: &Path, pack: Option<&str>) -> std::io::Result<()> {
-    let Some(id) = pack else {
-        return Ok(());
-    };
+    let Some(id) = pack else { return Ok(()); };
     let path = art_pack_path(settings);
     let body = format!("{id}\n");
     write_replacing(&path, body.as_bytes(), false)
