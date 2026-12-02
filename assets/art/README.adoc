@@ -59,7 +59,7 @@ Every field is optional; the game has built-in defaults and reads the file again
 * `plates`: per district, where its name plate sits, `{ "id": { "dx": 4, "dy": -3.5, "align": "left" } }`. `dx`/`dy` go from the node to the plate's anchor in percent of the map (`dy` is the plate's top edge; negative is up); `align` (`left`, `right`, `center`) says which part of the plate stands on the anchor's `x` (`right`: the plate reaches left from it). Every field is optional: a missing one keeps the value of the current placement (below the node, or beside it with `plates_side`). A moved plate is kept inside the map. Plates are 23% of the map wide and about 7% tall.
 * `buildings.<id>`: `w` is the building's width in map pixels, `dx`/`dy` move it from its node (negative `dy` = up). Without `w` a per-building default is used.
 * `all`: the same fields, applied to every building before its own entry (a shared `w`, anchor).
-* `buildings.<id>.x`, `y`: absolute map position of the building's anchor point (overrides the node plus `dx`/`dy`). `ax`, `ay` (0 to 1, default 0.5) say which point of the picture sits there, so a building can be anchored by the middle of its footprint. `z`: draw order, lower first (default: by id order), so buildings can overlap in depth.
+* `buildings.<id>.x`, `y`: absolute map position of the building's anchor point (overrides the node plus `dx`/`dy`). `ax`, `ay` (0 to 1, default 0.5) say which point of the picture sits there, so a building can be anchored by the middle of its footprint. `z`: draw order, lower first (default 0; ties follow location order), so buildings can overlap in depth.
 
 == Behaviour worth knowing
 

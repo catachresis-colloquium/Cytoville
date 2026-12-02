@@ -18,16 +18,7 @@ fn placed(id: &str) -> Option<Vec2> {
     crate::art::layout().nodes.get(id).map(|n| Vec2::new(n[0], n[1]))
 }
 
-pub fn position(id: &str, content: &Content) -> Vec2 {
-    if let Some(node) = placed(id) {
-        // the name plate keeps its usual place relative to the node
-        let offset = if id == "home" {
-            Vec2::new(6., -5.5)
-        } else {
-            Vec2::new(11.5, -5.5)
-        };
-        return node - offset;
-    }
+fn default_position(id: &str, content: &Content) -> Vec2 {
     let (x, y) = match id {
         "home" => (38., 40.),
         "university" => (3., 28.),
@@ -48,15 +39,32 @@ pub fn position(id: &str, content: &Content) -> Vec2 {
     Vec2::new(x, y)
 }
 
-pub fn destination(id: &str, content: &Content) -> Vec2 {
-    if let Some(node) = placed(id) {
-        return node;
-    }
+fn default_destination(id: &str, content: &Content) -> Vec2 {
     // Keep the central cell illustration clear of the registry's two-line card.
     if id == "home" {
         return Vec2::new(44., 34.5);
     }
-    position(id, content) + Vec2::new(11.5, -5.5)
+    default_position(id, content) + Vec2::new(11.5, -5.5)
+}
+
+pub fn position(id: &str, content: &Content) -> Vec2 {
+    if let Some(node) = placed(id) {
+        // the name plate keeps its usual place relative to the node
+        let offset = if id == "home" {
+            Vec2::new(6., -5.5)
+        } else {
+            Vec2::new(11.5, -5.5)
+        };
+        return node - offset;
+    }
+    default_position(id, content)
+}
+
+pub fn destination(id: &str, content: &Content) -> Vec2 {
+    if let Some(node) = placed(id) {
+        return node;
+    }
+    default_destination(id, content)
 }
 
 /// Width of a district name plate, in percent of the map (the UI node is this wide).
@@ -273,8 +281,11 @@ fn ground_axes() -> [Vec2; 4] {
 pub fn road_curve(from: Vec2, to: Vec2, bend: f32, handle: f32) -> [Vec2; 4] {
     let chord = to - from;
     let length = chord.length();
-    if length < 1. {
+    if length == 0. {
         return [from; 4];
+    }
+    if length < 1. {
+        return [from, from.lerp(to, 1. / 3.), from.lerp(to, 2. / 3.), to];
     }
     let dir = chord / length;
     let mut axes = ground_axes();
@@ -402,7 +413,7 @@ impl RoadNetwork {
                 .nodes
                 .get(id)
                 .map(|n| Vec2::new(n[0], n[1]))
-                .unwrap_or_else(|| destination(id, c))
+                .unwrap_or_else(|| default_destination(id, c))
         };
         let lines = road_lines(c, &layout.roads, |id| node_at(id) * scale);
         let mut ids: Vec<&str> = Vec::new();
@@ -663,19 +674,27 @@ impl Canvas {
             let mut visible_len = 0.0f32;
             for road in roads {
                 for pair in road.windows(2) {
-                    if let Some((a, b)) = clip_segment(pair[0], pair[1], min, max) {
+                    if let Some((a, b)) = clip_segment(pair[0], pair[1], min, max)
+                        && a.distance(b) >= 0.05
+                    {
                         visible_len += a.distance(b);
                         clipped.push((a, b));
                     }
                 }
             }
             let box_area = (2. * r + 5.) * (r + 5.);
+            let max_stamps = (MAX_PASS_PIXEL_OPS / box_area).max(1.) as usize;
             let step = (r * 0.12)
                 .max(1.2)
                 .max(visible_len * box_area / MAX_PASS_PIXEL_OPS);
-            for (a, b) in clipped {
+            let mut stamps = 0usize;
+            'pass: for (a, b) in clipped {
                 for p in resample(&[a, b], step) {
+                    if stamps >= max_stamps {
+                        break 'pass;
+                    }
                     self.ellipse(p, Vec2::new(r, r * 0.5), color, false);
+                    stamps += 1;
                 }
             }
         }
@@ -688,11 +707,14 @@ impl Canvas {
             .map(|(a, b)| a.distance(b))
             .sum();
         let dash_step = (dash_len / MAX_DASH_STAMPS).max(1.2);
-        for road in roads {
+        let mut dash_stamps = 0usize;
+        'dashes: for road in roads {
             let mut walked = 0.0f32;
             for pair in road.windows(2) {
                 let seg_len = pair[0].distance(pair[1]);
-                if let Some((a, b)) = clip_segment(pair[0], pair[1], dash_min, dash_max) {
+                if let Some((a, b)) = clip_segment(pair[0], pair[1], dash_min, dash_max)
+                    && seg_len >= 0.05
+                {
                     let start_walked = walked + pair[0].distance(a);
                     let pts = resample(&[a, b], dash_step);
                     let mut seg_walked = start_walked;
@@ -701,7 +723,11 @@ impl Canvas {
                         seg_walked += prev.distance(q);
                         prev = q;
                         if (seg_walked / 10.) as i32 % 2 == 0 {
+                            if dash_stamps >= MAX_DASH_STAMPS as usize {
+                                break 'dashes;
+                            }
                             self.ellipse(q, Vec2::new(1.6, 0.8), [150, 205, 195, 210], false);
+                            dash_stamps += 1;
                         }
                     }
                 }
@@ -911,18 +937,18 @@ impl Artwork {
         scenery.sort_by_key(|(spec, order, _, _)| (spec.z, *order));
         for (spec, _, node, picture) in &scenery {
             let w = spec.w as usize;
-            let sprite = picture.square(w);
             let at = match (spec.x, spec.y) {
                 (Some(x), Some(y)) => Vec2::new(x, y),
                 _ => *node + Vec2::new(spec.dx, spec.dy),
             };
-            crate::art::over(
+            picture.blit_square(
                 &mut canvas.0,
                 W,
                 H,
-                &sprite,
+                w,
                 (at.x - spec.ax * w as f32) as i32,
                 (at.y - spec.ay * w as f32) as i32,
+                1.0,
             );
         }
         if !road_style.under {
@@ -942,7 +968,6 @@ impl Artwork {
             if let Some(picture) = crate::art::get(&crate::art::district(id)) {
                 if crate::art::get(&crate::art::building(id)).is_some() {
                     let size = layout.node_icon as usize;
-                    let icon = picture.square(size).with_opacity(layout.icon_opacity);
                     let half = (size / 2) as i32;
                     // A dark plate under the icon (painted node icons carry their own ring).
                     let r = Vec2::splat(size as f32 / 2. + 3.);
@@ -952,24 +977,25 @@ impl Artwork {
                         [10, 24, 30, (layout.plate_opacity.clamp(0., 1.) * 255.) as u8],
                         false,
                     );
-                    crate::art::over(
+                    picture.blit_square(
                         &mut canvas.0,
                         W,
                         H,
-                        &icon,
+                        size,
                         p.x as i32 - half,
                         p.y as i32 - half,
+                        layout.icon_opacity,
                     );
                 } else {
-                    let icon = picture.square(DISTRICT_ICON);
                     let half = (DISTRICT_ICON / 2) as i32;
-                    crate::art::over(
+                    picture.blit_square(
                         &mut canvas.0,
                         W,
                         H,
-                        &icon,
+                        DISTRICT_ICON,
                         p.x as i32 - half,
                         p.y as i32 - half - 6,
+                        1.0,
                     );
                 }
                 continue;
@@ -985,7 +1011,9 @@ impl Artwork {
         }
         // Layout debugging (`layout.json` `debug.show`): each building's planned base and its node, drawn last.
         if layout.debug.show {
-            for (shapes, color) in [
+            const MAX_DEBUG_STAMPS: usize = 32_000;
+            let mut debug_stamps = 0usize;
+            'debug_shapes: for (shapes, color) in [
                 (&layout.debug.model, [64, 220, 255, 255]),
                 (&layout.debug.bases, [255, 64, 210, 255]),
             ] {
@@ -994,8 +1022,13 @@ impl Artwork {
                         continue;
                     }
                     for k in 0..corners.len() {
+                        if debug_stamps >= MAX_DEBUG_STAMPS {
+                            break 'debug_shapes;
+                        }
                         let (a, b) = (corners[k], corners[(k + 1) % corners.len()]);
-                        canvas.line(Vec2::new(a[0], a[1]), Vec2::new(b[0], b[1]), 1.3, color);
+                        let (pa, pb) = (Vec2::new(a[0], a[1]), Vec2::new(b[0], b[1]));
+                        debug_stamps += pa.distance(pb).ceil().max(1.) as usize;
+                        canvas.line(pa, pb, 1.3, color);
                     }
                 }
             }

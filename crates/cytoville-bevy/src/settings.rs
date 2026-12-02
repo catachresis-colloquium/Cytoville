@@ -181,12 +181,18 @@ impl Settings {
         match read_art_pack_choice(&path) {
             Ok(Some(id)) => result.preferences.art_pack = Some(id),
             Ok(None) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-                result.notice =
-                    "The saved art pack choice was invalid; using the default art.".into()
-            }
             Err(error) => {
-                result.notice = format!("Cannot read the saved art pack choice: {error}")
+                let warn = if error.kind() == std::io::ErrorKind::InvalidData {
+                    "The saved art pack choice was invalid; using the default art.".into()
+                } else {
+                    format!("Cannot read the saved art pack choice: {error}")
+                };
+                if result.notice.is_empty() {
+                    result.notice = warn;
+                } else {
+                    result.notice.push(' ');
+                    result.notice.push_str(&warn);
+                }
             }
         }
         result
@@ -372,7 +378,7 @@ const MAX_ART_PACK_ID: usize = 4096;
 pub fn read_capped(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    std::fs::File::open(path)?.take(max + 1).read_to_end(&mut bytes)?;
+    std::fs::File::open(path)?.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max {
         return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, "file too large"));
     }
@@ -396,23 +402,22 @@ pub fn write_temporary(
     private: bool,
 ) -> std::io::Result<tempfile::NamedTempFile> {
     use std::io::Write;
-    let Some(file_name) = path.file_name() else {
+    if path.file_name().is_none() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "the destination is not a file name",
         ));
-    };
+    }
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let prefix = format!(".{}-", file_name.to_string_lossy());
     let mut builder = tempfile::Builder::new();
-    builder.prefix(&prefix).suffix(".tmp");
+    builder.prefix(".cytoville-").suffix(".tmp");
     #[cfg(unix)]
     if !private {
         use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o666));
+        builder.permissions(std::fs::Permissions::from_mode(0o644));
     }
     #[cfg(not(unix))]
     let _ = private;

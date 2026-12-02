@@ -203,10 +203,15 @@ fn main() {
         };
         match network::Network::start(address, request) {
             Ok((net, remote)) => {
-                message = if net.invitation.is_empty() {
+                let net_msg = if net.invitation.is_empty() {
                     format!("Connected as cell {}", net.seat + 1)
                 } else {
                     format!("Invitation key: {}", net.invitation)
+                };
+                message = if message.is_empty() {
+                    net_msg
+                } else {
+                    format!("{message} · {net_msg}")
                 };
                 runtime = remote;
                 let path = arg("--connection-file").unwrap_or("cytoville-connection.json".into());
@@ -2044,6 +2049,7 @@ mod tests {
         let expected = serde_json::to_value(&s.runtime).unwrap();
         let mut fresh = local(other, dir.join("save.json"));
         fresh.menu = true;
+        fresh.started = false;
         load(&mut fresh).unwrap();
         assert_eq!(serde_json::to_value(&fresh.runtime).unwrap(), expected);
         assert!(!fresh.menu, "Continue leaves the menu");

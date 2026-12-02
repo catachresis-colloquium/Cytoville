@@ -153,6 +153,44 @@ impl Picture {
         canvas
     }
 
+    /// Composite this picture fitted inside a `side` x `side` square at (`left`, `top`) on a
+    /// `dw` x `dh` canvas, resizing only the region that overlaps the canvas so a large
+    /// `side` (up to `MAX_SIDE_LAYOUT`) never allocates or touches off-canvas pixels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_square(
+        &self,
+        dst: &mut [u8],
+        dw: usize,
+        dh: usize,
+        side: usize,
+        left: i32,
+        top: i32,
+        opacity: f32,
+    ) {
+        let side = side.max(1);
+        let scale = (side as f32 / self.w as f32).min(side as f32 / self.h as f32);
+        let fw = ((self.w as f32 * scale).round() as usize).clamp(1, side);
+        let fh = ((self.h as f32 * scale).round() as usize).clamp(1, side);
+        let ox = left + ((side - fw) / 2) as i32;
+        let oy = top + ((side - fh) / 2) as i32;
+        let vx0 = ox.max(0);
+        let vy0 = oy.max(0);
+        let vx1 = (ox + fw as i32).min(dw as i32);
+        let vy1 = (oy + fh as i32).min(dh as i32);
+        if vx0 >= vx1 || vy0 >= vy1 {
+            return;
+        }
+        let region = ((vx0 - ox) as usize, (vy0 - oy) as usize);
+        let dims = ((vx1 - vx0) as usize, (vy1 - vy0) as usize);
+        let patch = self.resized_region((fw, fh), region, dims);
+        let patch = if opacity.clamp(0., 1.) < 1. {
+            patch.with_opacity(opacity)
+        } else {
+            patch
+        };
+        over(dst, dw, dh, &patch, vx0, vy0);
+    }
+
     /// The same picture with its alpha scaled by `opacity` (0..1).
     pub fn with_opacity(&self, opacity: f32) -> Picture {
         let o = opacity.clamp(0., 1.);
@@ -221,7 +259,8 @@ pub fn over(dst: &mut [u8], dw: usize, dh: usize, src: &Picture, left: i32, top:
 }
 
 fn load(path: &Path, cap: usize) -> Option<Picture> {
-    if fs::metadata(path).ok()?.len() > MAX_FILE_BYTES {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_FILE_BYTES {
         return None;
     }
     let mut decoder = png::Decoder::new(std::io::BufReader::new(fs::File::open(path).ok()?));
@@ -559,6 +598,10 @@ fn cap_for(rel: &str) -> usize {
     }
 }
 
+/// Aggregate polling budgets so a huge or densely populated pack cannot stall the update thread.
+const MAX_PACK_FILES: usize = 512;
+const MAX_POLL_HASH_BYTES: u64 = 16 << 20;
+
 /// Fingerprint a regular file up to `max_bytes`, detecting replacements that keep the same
 /// modification timestamp and length. Returns `Err(io::Error)` on transient I/O errors so a
 /// failed scan does not look like a deletion.
@@ -569,8 +612,8 @@ fn file_stamp(path: &Path, meta: &fs::Metadata, max_bytes: u64) -> std::io::Resu
     let modified = meta.modified()?;
     let len = meta.len();
     let mut hash = 0xcbf29ce484222325u64;
-    if len <= max_bytes {
-        let mut reader = fs::File::open(path)?.take(max_bytes + 1);
+    if len <= max_bytes && max_bytes > 0 {
+        let mut reader = fs::File::open(path)?.take(max_bytes.saturating_add(1));
         let mut buf = [0u8; 16384];
         let mut total = 0u64;
         loop {
@@ -656,6 +699,8 @@ impl Library {
         }
         let mut seen: BTreeMap<String, Stamp> = BTreeMap::new();
         let mut scanned_subdirs = [true; SUBDIRS.len()];
+        let mut total_files = 0usize;
+        let mut hash_budget = MAX_POLL_HASH_BYTES;
         if let Some(dir) = dir {
             for (idx, sub) in SUBDIRS.iter().enumerate() {
                 let subdir = dir.join(sub);
@@ -678,6 +723,7 @@ impl Library {
                         continue;
                     }
                 };
+                let mut candidates = Vec::new();
                 for entry in files {
                     let Ok(file) = entry else {
                         scanned_subdirs[idx] = false;
@@ -694,7 +740,11 @@ impl Library {
                     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                         continue;
                     };
-                    let meta = match file.metadata() {
+                    candidates.push((name.to_string(), path));
+                }
+                candidates.sort_by(|a, b| a.0.cmp(&b.0));
+                for (name, path) in candidates {
+                    let meta = match fs::symlink_metadata(&path) {
                         Ok(meta) => meta,
                         Err(e) if e.kind() == ErrorKind::NotFound => continue,
                         Err(_) => {
@@ -702,11 +752,22 @@ impl Library {
                             continue;
                         }
                     };
-                    if !meta.is_file() {
+                    if meta.file_type().is_symlink() || !meta.is_file() {
                         continue;
                     }
-                    match file_stamp(&path, &meta, MAX_FILE_BYTES) {
+                    if total_files >= MAX_PACK_FILES {
+                        scanned_subdirs[idx] = false;
+                        break;
+                    }
+                    total_files += 1;
+                    let limit = if meta.len() <= hash_budget {
+                        meta.len()
+                    } else {
+                        0
+                    };
+                    match file_stamp(&path, &meta, limit) {
                         Ok(Some(stamp)) => {
+                            hash_budget = hash_budget.saturating_sub(limit);
                             seen.insert(format!("{sub}/{name}"), stamp);
                         }
                         Ok(None) => {}
@@ -720,9 +781,9 @@ impl Library {
         // layout.json: re-read when it changes; an unreadable (half-written) file keeps the last good one.
         if let Some(dir) = dir {
             let layout_path = dir.join("layout.json");
-            match fs::metadata(&layout_path) {
+            match fs::symlink_metadata(&layout_path) {
                 Ok(meta) => {
-                    if meta.is_file() {
+                    if !meta.file_type().is_symlink() && meta.is_file() {
                         if let Ok(Some(stamp)) = file_stamp(&layout_path, &meta, MAX_LAYOUT_BYTES)
                             && Some(stamp) != self.layout_stamp
                         {
@@ -860,8 +921,8 @@ impl Library {
 /// `layout.json` when it is small enough, parses, and passes [`Layout::check`].
 fn read_layout(path: &Path) -> Option<Layout> {
     // A regular file only: opening a FIFO waits for a writer (the game would hang).
-    let meta = fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_LAYOUT_BYTES {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_LAYOUT_BYTES {
         return None;
     }
     let mut text = String::new();
@@ -1031,16 +1092,30 @@ pub fn list_packs(root: Option<&Path>, start: Option<&Path>) -> Vec<Pack> {
     packs
 }
 
+fn lossless_path_id(path: &Path) -> String {
+    if let Some(text) = path.to_str() {
+        return text.to_string();
+    }
+    let mut out = String::from("path:");
+    for b in path.as_os_str().as_encoded_bytes() {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
 /// The settings store a pack by its id, so no two packs may share one and none may be `off`
-/// (the code-drawn art). A pack whose folder name is taken (`art-packs/art` beside the start
-/// art `assets/art`, a folder named `off`) is stored by its full path instead, which
-/// [`resolve`] finds again at the next start.
+/// (the code-drawn art). Every member of a colliding folder name (e.g. `art-packs/art` and
+/// `assets/art`, or a folder named `off`) is stored by its full path instead so adding a pack
+/// never redirects a previously persisted id; [`resolve`] finds listed packs by id at startup.
 fn unique_ids(packs: &mut [Pack]) {
-    for i in 0..packs.len() {
-        let taken = packs[i].id == OFF || packs[..i].iter().any(|p| p.id == packs[i].id);
-        if taken && let Some(dir) = &packs[i].dir {
+    let ids: Vec<String> = packs.iter().map(|p| p.id.clone()).collect();
+    for pack in packs.iter_mut() {
+        let count = ids.iter().filter(|id| **id == pack.id).count();
+        if (pack.id == OFF || count > 1)
+            && let Some(dir) = &pack.dir
+        {
             let full = fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
-            packs[i].id = full.to_string_lossy().into_owned();
+            pack.id = lossless_path_id(&full);
         }
     }
 }
@@ -1832,15 +1907,20 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt;
-            let odd = root.join(std::ffi::OsStr::from_bytes(b"pack\xff"));
-            fs::create_dir_all(&odd).unwrap();
-            fs::write(odd.join(MANIFEST), "{}").unwrap();
-            names.push("pack\u{fffd}".into());
+            for raw in [b"pack\xff".as_slice(), b"pack\xfe".as_slice()] {
+                let odd = root.join(std::ffi::OsStr::from_bytes(raw));
+                fs::create_dir_all(&odd).unwrap();
+                fs::write(odd.join(MANIFEST), "{}").unwrap();
+            }
+            names.push("pack-ff".into());
+            names.push("pack-fe".into());
         }
         let start = scratch("ids-start").join("art");
         fs::create_dir_all(&start).unwrap();
         let packs = list_packs(Some(&root), Some(&start));
         assert_eq!(packs.len(), names.len() + 2, "{packs:?}");
+        // Both colliding "art" folders get path IDs so neither steals the bare name "art".
+        assert!(packs.iter().all(|p| p.id != "art"));
         for pack in &packs {
             assert_eq!(
                 packs.iter().filter(|p| p.id == pack.id).count(),
@@ -1898,6 +1978,17 @@ mod tests {
         let mut dst = vec![0; 2 * 2 * 4];
         over(&mut dst, 2, 2, &src, 0, 1);
         assert_eq!(&dst[8..16], &[200, 100, 50, 128, 40, 80, 160, 200]);
+
+        // blit_square matches square + with_opacity + over and crops oversized sides cheaply.
+        let mut a = vec![25u8; 8 * 6 * 4];
+        let mut b = a.clone();
+        let fitted = src.square(4).with_opacity(0.5);
+        over(&mut a, 8, 6, &fitted, 2, -1);
+        src.blit_square(&mut b, 8, 6, 4, 2, -1, 0.5);
+        assert_eq!(a, b);
+        let started = std::time::Instant::now();
+        src.blit_square(&mut b, 8, 6, 4096, -1000, -1000, 1.0);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]

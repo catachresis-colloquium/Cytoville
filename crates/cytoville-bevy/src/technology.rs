@@ -164,11 +164,19 @@ pub fn open_source(selected: usize, project: bool) -> std::io::Result<()> {
 /// Start `command` without waiting for it. A thread waits for it to exit, so a click does not
 /// leave a zombie process behind until the game ends (Unix). Returns its process id.
 fn launch(command: &mut std::process::Command) -> std::io::Result<u32> {
-    let mut child = command.spawn()?;
+    let (send, receive) = std::sync::mpsc::channel::<std::process::Child>();
+    std::thread::Builder::new()
+        .name("cytoville-opener".into())
+        .spawn(move || {
+            if let Ok(mut child) = receive.recv() {
+                let _ = child.wait();
+            }
+        })?;
+    let child = command.spawn()?;
     let id = child.id();
-    std::thread::spawn(move || {
+    if let Err(std::sync::mpsc::SendError(mut child)) = send.send(child) {
         let _ = child.wait();
-    });
+    }
     Ok(id)
 }
 
