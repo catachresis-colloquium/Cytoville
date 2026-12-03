@@ -2479,6 +2479,7 @@ dependencies = [
  "cytoville-runtime",
  "enaction-time",
  "native-tls",
+ "png",
  "serde",
  "serde_json",
  "tempfile",

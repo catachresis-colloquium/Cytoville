@@ -7,7 +7,7 @@ use bevy::{
     window::{MonitorSelection, PresentMode, WindowMode},
 };
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 type ResearchResult = Result<cytoville_runtime::research::HarnessReceipt, String>;
 type ResearchInbox = std::sync::Mutex<std::sync::mpsc::Receiver<ResearchResult>>;
 
@@ -60,6 +60,7 @@ pub enum Preference {
     Weevil,
     AiCapability,
     AiName,
+    ArtPack,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -75,6 +76,12 @@ pub struct Preferences {
     pub decorated: bool,
     pub resolution: usize,
     pub frame_queue: u32,
+    /// The art pack chosen while playing (`art::Pack::id`); none: the art the game finds by itself.
+    /// Kept in its own file beside the settings file ([`art_pack_path`]), never in this one: this
+    /// struct denies unknown fields, so a build without art packs would reject a settings file
+    /// that names it and fall back to defaults for every setting.
+    #[serde(skip)]
+    pub art_pack: Option<String>,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -89,6 +96,7 @@ impl Default for Preferences {
             decorated: true,
             resolution: 0,
             frame_queue: 0,
+            art_pack: None,
         }
     }
 }
@@ -149,8 +157,8 @@ impl Settings {
             apply_pending: true,
             ..default()
         };
-        match std::fs::read(&path) {
-            Ok(bytes) if bytes.len() <= 16 * 1024 => {
+        match read_capped(&path, 16 * 1024) {
+            Ok(bytes) => {
                 match serde_json::from_slice::<Preferences>(&bytes) {
                     Ok(prefs)
                         if prefs.resolution < 3
@@ -163,9 +171,20 @@ impl Settings {
                     _ => result.notice = "Saved settings were invalid; using defaults.".into(),
                 }
             }
-            Ok(_) => result.notice = "Saved settings were too large; using defaults.".into(),
+            Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
+                result.notice = "Saved settings were too large; using defaults.".into()
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => result.notice = format!("Cannot read settings: {error}"),
+        }
+        // A pack whose folder name another pack has is stored by its full path (art::list_packs).
+        match read_capped(&art_pack_path(&path), MAX_ART_PACK_ID as u64 + 2) {
+            Ok(bytes) => match std::str::from_utf8(&bytes).map(str::trim) {
+                Ok(id) if !id.is_empty() && id.len() <= MAX_ART_PACK_ID => result.preferences.art_pack = Some(id.into()),
+                _ => result.notice = "The saved art pack choice was invalid; using the default art.".into(),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => result.notice = format!("Cannot read the saved art pack choice: {error}"),
         }
         result
     }
@@ -175,7 +194,7 @@ impl Settings {
         match self.tab {
             Tab::Performance => &[FrameQueue, Adiabatic],
             Tab::Accessibility => &[Contrast, Motion, Music],
-            Tab::Video => &[Vsync, Fullscreen, Border, Resolution],
+            Tab::Video => &[Vsync, Fullscreen, Border, Resolution, ArtPack],
             Tab::Game => &[Weevil],
             Tab::Players => &[AiCapability, AiName],
             _ => &[],
@@ -204,6 +223,10 @@ impl Settings {
                 self.edit_ai_name = Some(p.rival.name.clone().unwrap_or_else(|| "Rival".into()));
                 return;
             }
+            ArtPack => {
+                self.notice = self.cycle_art_pack(true);
+                return;
+            }
             Adiabatic => {
                 self.research_open = !self.research_open;
                 self.selected = 7;
@@ -226,6 +249,29 @@ impl Settings {
         self.notice.clear();
         self.persist();
     }
+    /// Switch to the next (or previous) art pack, remember it, and say what is drawn now.
+    /// The pictures change on the next art refresh (at most a second later).
+    pub fn cycle_art_pack(&mut self, forward: bool) -> String {
+        let packs = crate::art::available();
+        if packs.len() < 2 {
+            return "No art packs found: put pack folders (each with a pack.json) in assets/art-packs or CYTOVILLE_ART_PACKS.".into();
+        }
+        let index = crate::art::step(packs.len(), crate::art::current_index(&packs), forward);
+        let pack = &packs[index];
+        crate::art::select(pack);
+        let switched = format!("Art: {} ({}/{}) · F7 next, Shift+F7 back", pack.name, index + 1, packs.len());
+        self.remember_art_pack(pack.id.clone(), switched)
+    }
+    /// Save the choice and return the line to show.
+    fn remember_art_pack(&mut self, id: String, switched: String) -> String {
+        self.preferences.art_pack = Some(id);
+        self.notice.clear();
+        self.persist();
+        match self.notice.as_str() {
+            "" => switched,
+            failed => format!("{switched} · {failed}"),
+        }
+    }
     pub fn set_difficulty(&mut self, difficulty: usize) {
         if difficulty < 3 {
             self.preferences.difficulty = difficulty;
@@ -236,10 +282,10 @@ impl Settings {
         if let Some(path) = &self.path {
             let result = serde_json::to_vec_pretty(&self.preferences)
                 .map_err(std::io::Error::other)
-                .and_then(|bytes| {
-                    let temp = path.with_extension("tmp");
-                    std::fs::write(&temp, bytes)?;
-                    std::fs::rename(temp, path)
+                .and_then(|bytes| write_replacing(path, &bytes, false))
+                .and_then(|()| match &self.preferences.art_pack {
+                    Some(id) => write_replacing(&art_pack_path(path), format!("{id}\n").as_bytes(), false),
+                    None => Ok(()),
                 });
             if let Err(error) = result {
                 self.notice =
@@ -247,6 +293,103 @@ impl Settings {
             }
         }
     }
+}
+
+/// The file beside the settings file that holds the art pack choice:
+/// `cytoville-settings.art-pack` next to `cytoville-settings.json`.
+fn art_pack_path(settings: &Path) -> PathBuf {
+    settings.with_extension("art-pack")
+}
+
+/// The longest art pack id the settings keep (a full path, see `art::list_packs`).
+const MAX_ART_PACK_ID: usize = 4096;
+
+/// Read `path` whole when it is at most `max` bytes. A larger file is refused
+/// ([`std::io::ErrorKind::FileTooLarge`]) after reading at most `max + 1` bytes, not all of it.
+pub fn read_capped(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?.take(max + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
+        return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, "file too large"));
+    }
+    Ok(bytes)
+}
+
+/// Write `bytes` to `path` through a temporary file, so neither a crash nor a power cut leaves
+/// half a file or an empty one: see [`write_temporary`] and [`replace_with`].
+pub fn write_replacing(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
+    let temp = write_temporary(path, bytes, private)?;
+    replace_with(&temp, path)
+}
+
+/// Write `bytes` to a new temporary file beside `path` and flush it to disk; returns its path.
+/// The file is always created here under a name of its own, so a link or a file already there
+/// is never written through, and two writes never share one.
+/// `private`: only the owner may read it (Unix), from the moment it exists.
+pub fn write_temporary(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        if private {
+            options.mode(0o600);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    // Without a file name every candidate below is `path` itself, which "already exists".
+    if path.file_name().is_none() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the destination is not a file name"));
+    }
+    let (temp, mut file) = loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let temp = path.with_extension(format!("{}-{n}.tmp", std::process::id()));
+        match options.open(&temp) {
+            Ok(file) => break (temp, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    };
+    // The mode asked for at creation is cut down by the umask; set it exactly, so the owner
+    // can always read a private file back.
+    #[cfg(unix)]
+    let owner_only = if private {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+    } else {
+        Ok(())
+    };
+    #[cfg(not(unix))]
+    let owner_only: std::io::Result<()> = Ok(());
+    match owner_only.and_then(|()| file.write_all(bytes)).and_then(|()| file.sync_all()) {
+        Ok(()) => Ok(temp),
+        Err(error) => {
+            let _ = std::fs::remove_file(&temp);
+            Err(error)
+        }
+    }
+}
+
+/// Rename `temp` over `path`, then flush the folder so the rename itself survives a power cut
+/// (Unix; elsewhere the folder cannot be opened and the rename is left to the file system).
+pub fn replace_with(temp: &Path, path: &Path) -> std::io::Result<()> {
+    if let Err(error) = std::fs::rename(temp, path) {
+        let _ = std::fs::remove_file(temp);
+        return Err(error);
+    }
+    #[cfg(unix)]
+    if let Some(folder) = path.parent() {
+        let folder = if folder.as_os_str().is_empty() { Path::new(".") } else { folder };
+        if let Ok(folder) = std::fs::File::open(folder) {
+            let _ = folder.sync_all();
+        }
+    }
+    Ok(())
 }
 
 pub fn poll_research(mut settings: ResMut<Settings>, mut session: ResMut<Session>) {
@@ -425,6 +568,8 @@ pub fn draw(root: &mut ChildSpawnerCommands, settings: &Settings, session: &Sess
                 let resolution = ["Maximised desktop", "1280 × 720", "1440 × 900"][p.resolution];
                 body.spawn(button(Click::Preference(Preference::Resolution),!p.fullscreen)).with_child(text(format!("Window resolution: {resolution}"),18.,ink));
                 body.spawn(text("Fullscreen uses the desktop resolution. Window sizes follow your display scaling.",16.,ink));
+                body.spawn(button(Click::Preference(Preference::ArtPack),true)).with_child(text(format!("Art pack: {}",crate::art::current_name()),18.,ink));
+                body.spawn(text("Switches the painted city, cells and icons like a texture pack. F7 cycles while playing.",16.,ink));
             },
             Tab::Game => {
                 body.spawn(text("Next game",22.,mint));
@@ -496,5 +641,110 @@ mod tests {
         assert!(!loaded.rival.inject_weevil);
         assert_eq!(loaded.rival.capability, 0);
         assert_eq!(loaded.rival.name.as_deref(), Some("Ada"));
+    }
+    /// The settings file as a build without art packs reads it: the same fields, unknown ones denied.
+    #[derive(Default, Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct BeforeArtPacks {
+        difficulty: usize,
+        rival: cytoville_runtime::RivalSettings,
+        high_contrast: bool,
+        reduced_motion: bool,
+        music: bool,
+        vsync: bool,
+        fullscreen: bool,
+        decorated: bool,
+        resolution: usize,
+        frame_queue: u32,
+    }
+    #[test]
+    fn the_art_pack_choice_is_kept_beside_the_settings_file() {
+        let dir = std::env::temp_dir().join(format!("cytoville-settings-art-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let mut settings = Settings::load(path.clone());
+        settings.preferences.music = false;
+        settings.preferences.art_pack = Some("papercut_iso".into());
+        settings.persist();
+        // an older build still reads every setting after a pack was switched
+        let bytes = std::fs::read(&path).unwrap();
+        let before: BeforeArtPacks = serde_json::from_slice(&bytes).expect("older builds read the settings file");
+        assert!(!before.music);
+        assert_eq!(std::fs::read_to_string(dir.join("settings.art-pack")).unwrap(), "papercut_iso\n");
+        let loaded = Settings::load(path.clone());
+        assert_eq!(loaded.preferences.art_pack.as_deref(), Some("papercut_iso"));
+        assert!(!loaded.preferences.music);
+        assert!(loaded.notice.is_empty());
+        // a stored name that is far too long is ignored; the other settings stay
+        std::fs::write(dir.join("settings.art-pack"), "x".repeat(MAX_ART_PACK_ID + 1)).unwrap();
+        let loaded = Settings::load(path.clone());
+        assert_eq!(loaded.preferences.art_pack, None);
+        assert!(!loaded.preferences.music);
+        assert!(!loaded.notice.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn a_failed_save_of_the_art_choice_is_shown() {
+        let dir = std::env::temp_dir().join(format!("cytoville-settings-unsaved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut settings = Settings { path: Some(dir.join("no-such-folder/settings.json")), ..Default::default() };
+        let line = settings.remember_art_pack("papercut_iso".into(), "Art: Papercut".into());
+        assert!(line.contains("Art: Papercut") && line.contains("could not be saved"), "{line}");
+        std::fs::create_dir_all(&dir).unwrap();
+        settings.path = Some(dir.join("settings.json"));
+        let line = settings.remember_art_pack("papercut_iso".into(), "Art: Papercut".into());
+        assert_eq!(line, "Art: Papercut", "an old failure is not repeated");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_never_writes_through_a_planted_temporary() {
+        let dir = std::env::temp_dir().join(format!("cytoville-settings-planted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim");
+        std::fs::write(&victim, b"keep me").unwrap();
+        std::os::unix::fs::symlink(&victim, dir.join("settings.tmp")).unwrap();
+        let path = dir.join("settings.json");
+        for private in [false, true] {
+            write_replacing(&path, b"{}", private).unwrap();
+        }
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep me");
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
+        // The settings file and the art pack choice never stage into the same file.
+        let one = write_temporary(&path, b"json", false).unwrap();
+        let two = write_temporary(&art_pack_path(&path), b"pack", false).unwrap();
+        assert_ne!(one, two);
+        assert_eq!(std::fs::read(one).unwrap(), b"json");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_destination_without_a_file_name_is_refused_not_retried_for_ever() {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(write_replacing(Path::new(".."), b"{}", false).is_err());
+        });
+        assert_eq!(receive.recv_timeout(std::time::Duration::from_secs(5)), Ok(true));
+    }
+
+    /// Holds under any umask: run the test binary under `umask 0400` to see it matter.
+    #[cfg(unix)]
+    #[test]
+    fn a_private_save_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("cytoville-private-{}.json", std::process::id()));
+        write_replacing(&path, b"{}", true).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn the_art_pack_control_is_in_the_video_tab() {
+        let settings = Settings { tab: Tab::Video, ..Default::default() };
+        assert!(settings.options().contains(&Preference::ArtPack));
     }
 }

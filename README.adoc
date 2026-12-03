@@ -66,7 +66,11 @@ internet deployment needs an authenticated encrypted transport in front of it.
 See link:docs/architecture/MULTIPLAYER.adoc[protocol and operational limits].
 
 Each client saves its private resume ticket to `cytoville-connection.json`;
-restart with `--resume-file cytoville-connection.json`. Use separate
+restart with `--resume-file cytoville-connection.json`. The ticket holds the
+seat's resume key: on Linux and macOS it is readable by your account only
+(mode 0600); on Windows it gets the folder's usual permissions, so keep it in a
+folder only you can read (your user profile is; a shared folder such as
+`C:\Games` may not be). Use separate
 `--connection-file FILE` paths for two clients running in the same directory.
 
 == Modding

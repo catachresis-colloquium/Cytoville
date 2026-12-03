@@ -11,6 +11,7 @@ use cytoville_core::{Command as GameCommand, Content, actions, rules, turn};
 use cytoville_runtime::Runtime;
 use enaction_time::FixedStep;
 use std::{path::PathBuf, time::Instant};
+mod art;
 mod city;
 mod local;
 mod performance;
@@ -29,6 +30,8 @@ struct Session {
     network: Option<network::Network>,
     local: local::Queue,
     menu: bool,
+    /// A game was begun or loaded: false on the title screen at launch, whose runtime is unstarted.
+    started: bool,
     dirty: bool,
     specimen: usize,
     scenario: usize,
@@ -156,25 +159,27 @@ fn main() {
         user_settings.preferences.frame_queue = 1;
     }
     let preferred_difficulty = user_settings.preferences.difficulty;
+    // Art pack: `--art-pack <id|path|off>`, else the saved choice. CYTOVILLE_ART set by a script
+    // (screenshots, tests) wins over the saved choice so its pictures stay reproducible.
+    let art_wanted = arg("--art-pack").or_else(|| {
+        std::env::var_os("CYTOVILLE_ART").is_none().then(|| user_settings.preferences.art_pack.clone()).flatten()
+    });
+    let mut art_notice = String::new();
+    if let Some(wanted) = art_wanted {
+        match art::resolve(&wanted, &art::available()) {
+            Some(pack) => art::launch(&pack),
+            None => art_notice = format!("Art pack '{wanted}' was not found; using the default art."),
+        }
+    }
     let seed = arg("--seed").and_then(|s| s.parse().ok()).unwrap_or(7);
     let mut content = Content::builtin();
     if let Some(path) = arg("--package") {
-        let v: cytoville_core::package::Package =
-            serde_json::from_slice(&std::fs::read(path).expect("read package"))
-                .expect("parse package");
-        content = v.load().expect("valid content package");
+        content = load_package(&path).unwrap_or_else(|e| startup_failed(&e));
     }
-    let mut runtime = Runtime::new(
-        content,
-        "euglena",
-        "fresh-daughter",
-        ["gentle", "standard", "fierce"][preferred_difficulty],
-        seed,
-        false,
-    )
-    .expect("new game");
+    let mut runtime =
+        start_game(content, preferred_difficulty, seed).unwrap_or_else(|e| startup_failed(&e));
     let mut network = None;
-    let mut message = String::new();
+    let mut message = art_notice;
     if args
         .iter()
         .any(|s| ["--host", "--join", "--resume", "--resume-file"].contains(&s.as_str()))
@@ -187,13 +192,7 @@ fn main() {
             serde_json::json!({"op":if args.contains(&"--resume".into()){"resume"}else{"join"},"session":session,"key":arg("--key").unwrap_or_default()})
         };
         let (address, request) = if let Some(file) = arg("--resume-file") {
-            let ticket: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(file).expect("read resume file"))
-                    .expect("resume JSON");
-            (
-                ticket["server"].as_str().expect("server").to_string(),
-                ticket["request"].clone(),
-            )
+            read_resume_ticket(&file).unwrap_or_else(|e| startup_failed(&e))
         } else {
             (address, request)
         };
@@ -250,6 +249,7 @@ fn main() {
         .insert_resource(ClearColor(BG))
         .init_resource::<portrait::Cache>()
         .init_resource::<city::Artwork>()
+        .init_resource::<art::Icons>()
         .init_resource::<city::Motion>()
         .insert_resource(user_settings)
         .insert_resource(Session {
@@ -257,6 +257,7 @@ fn main() {
             network,
             local: local_work.clone(),
             menu,
+            started: !menu,
             dirty: true,
             specimen: 0,
             scenario: 0,
@@ -293,6 +294,7 @@ fn main() {
         .add_systems(
             Update,
             (
+                art_watch,
                 local_updates,
                 keyboard,
                 network_updates,
@@ -341,19 +343,48 @@ fn main() {
         std::process::exit(1);
     }
 }
-fn save_ticket(path: &str, ticket: &serde_json::Value) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(&serde_json::to_vec(ticket)?)?;
-    Ok(())
+/// A file given on the command line that cannot be used: say why and exit with status 1,
+/// instead of a panic and a backtrace.
+fn startup_failed(message: &str) -> ! {
+    eprintln!("Cytoville cannot start: {message}");
+    std::process::exit(1)
 }
+/// The content package at `path` (`--package`).
+fn load_package(path: &str) -> Result<Content, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read the package {path}: {e}"))?;
+    let package: cytoville_core::package::Package = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("{path} is not a content package: {e}"))?;
+    package.load().map_err(|e| format!("the package {path} is not valid: {e}"))
+}
+/// The local game the title menu starts from: euglena in fresh-daughter.
+fn start_game(content: Content, difficulty: usize, seed: u32) -> Result<Runtime, String> {
+    let difficulty = ["gentle", "standard", "fierce"].get(difficulty).copied().unwrap_or("standard");
+    Runtime::new(content, "euglena", "fresh-daughter", difficulty, seed, false)
+        .map_err(|e| format!("this content cannot start euglena in fresh-daughter: {e}"))
+}
+/// The server and resume request of a ticket written by [`save_ticket`] (`--resume-file`).
+fn read_resume_ticket(path: &str) -> Result<(String, serde_json::Value), String> {
+    let bytes =
+        std::fs::read(path).map_err(|e| format!("cannot read the resume file {path}: {e}"))?;
+    let ticket: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("{path} is not a resume file: {e}"))?;
+    let server = ticket["server"]
+        .as_str()
+        .ok_or_else(|| format!("the resume file {path} names no server"))?;
+    if !ticket["request"].is_object() {
+        return Err(format!("the resume file {path} holds no resume request"));
+    }
+    Ok((server.to_string(), ticket["request"].clone()))
+}
+fn save_ticket(path: &str, ticket: &serde_json::Value) -> std::io::Result<()> {
+    // Private (it holds the seat's resume key) and replaced whole: a crash part way through
+    // never leaves an empty ticket that cannot resume the seat.
+    settings::write_replacing(std::path::Path::new(path), &serde_json::to_vec(ticket)?, true)
+}
+/// The largest save `load` reads. A game may grow to `cytoville_runtime::MAX_TRACE_EVENTS`
+/// (100 000) trace events at about 200 bytes each when saved, so a full game is about 20 MB;
+/// this leaves room for a large content package on top.
+const MAX_SAVE_BYTES: usize = 32 * 1024 * 1024;
 fn start_local(s: &mut Session, command: Option<GameCommand>) -> Result<(), String> {
     if s.network.is_some() {
         return Err("The multiplayer server owns this session".into());
@@ -401,13 +432,25 @@ fn load(s: &mut Session) -> Result<(), String> {
     if s.local.is_some() {
         return Err("Finish saving before loading another game.".into());
     }
-    let bytes = std::fs::read(&s.save).map_err(|e| e.to_string())?;
-    if bytes.len() > 8 * 1024 * 1024 {
-        return Err("Save too large".into());
-    }
+    // An oversized save is refused after reading at most the limit, not all of it.
+    let bytes = settings::read_capped(&s.save, MAX_SAVE_BYTES as u64).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::FileTooLarge {
+            "Save too large".to_string()
+        } else {
+            e.to_string()
+        }
+    })?;
     let rt: Runtime = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     rt.validate()?;
     s.runtime = rt;
+    // A save brings its own content: keep the menu's choices inside its lists.
+    if s.specimen >= s.runtime.content.specimen_order.len() {
+        s.specimen = 0;
+    }
+    if s.scenario >= s.runtime.content.scenario_order.len() {
+        s.scenario = 0;
+    }
+    s.started = true;
     s.menu = false;
     s.page = 0;
     Ok(())
@@ -513,6 +556,7 @@ fn interact(
             }) {
                 Ok(rt) => {
                     s.runtime = rt;
+                    s.started = true;
                     s.menu = false;
                     s.page = 0;
                     s.message.clear();
@@ -731,8 +775,15 @@ fn keyboard(
         return;
     }
     typed.clear();
-    if keys.just_pressed(KeyCode::F5) {
+    // Not on the title screen, whose unstarted game would replace the save.
+    if keys.just_pressed(KeyCode::F5) && s.started {
         save(&mut s);
+    }
+    if keys.just_pressed(KeyCode::F7) {
+        let back = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+        s.message = settings.cycle_art_pack(!back);
+        art::refresh();
+        s.dirty = true;
     }
     if keys.just_pressed(KeyCode::F9) && s.network.is_none() {
         if let Err(e) = load(&mut s) {
@@ -743,7 +794,9 @@ fn keyboard(
     if keys.just_pressed(KeyCode::Space) && !s.menu {
         command(&mut s, GameCommand::EndTurn);
     }
-    if keys.just_pressed(KeyCode::Escape) && s.network.is_none() && !s.local.is_some() {
+    // On the title screen there is no game to go back to (only the unstarted one).
+    if keys.just_pressed(KeyCode::Escape) && s.network.is_none() && s.started && !s.local.is_some()
+    {
         s.menu = !s.menu;
         s.dirty = true;
     }
@@ -782,6 +835,19 @@ fn network_updates(mut s: ResMut<Session>) {
                 s.dirty = true;
             }
         }
+    }
+}
+/// Painted art can be added, replaced or removed while the game runs (the
+/// pictures may still be being generated): look about once a second and redraw
+/// when something changed.
+fn art_watch(time: Res<Time>, mut since: Local<f32>, mut s: ResMut<Session>) {
+    *since += time.delta_secs();
+    if *since < 1.0 {
+        return;
+    }
+    *since = 0.0;
+    if art::refresh() {
+        s.dirty = true;
     }
 }
 fn scroll_panel(
@@ -846,6 +912,7 @@ fn render(
     mut images: ResMut<Assets<Image>>,
     mut portraits: ResMut<portrait::Cache>,
     mut artwork: ResMut<city::Artwork>,
+    mut icons: ResMut<art::Icons>,
     settings: Res<settings::Settings>,
 ) {
     if !s.dirty {
@@ -938,6 +1005,14 @@ fn render(
         )
     };
     let city_image = (!s.menu).then(|| artwork.get(c, &mut images));
+    // Painted organelle icons (`assets/art/organelles/<id>.png`), if any.
+    let organelle_icons: Vec<(String, Handle<Image>)> = if s.inspect {
+        a.organelles.iter().filter_map(|id| icons.get(&art::organelle(id), 64, &mut images).map(|h| (id.clone(), h))).collect()
+    } else {
+        Vec::new()
+    };
+    let lay = art::layout();
+    let mk = lay.marker as f32;
     commands.spawn((screen,ScrollArea,scroll,Node{width:Val::Percent(100.0),height:Val::Percent(100.0),padding:UiRect::all(Val::Px(24.0)),overflow:Overflow::scroll_y(),..column()},BackgroundColor(ui_bg))).with_children(|root|{
         root.spawn(Node{align_items:AlignItems::Center,justify_content:JustifyContent::SpaceBetween,..default()}).with_children(|head|{head.spawn(text("CYTOVILLE",32.0,ui_mint));head.spawn(text("ONE CELL. ONE LIFETIME. A WHOLE CITY.",15.0,ui_ink));head.spawn(button(Click::Settings,true)).with_child(text("Settings",15.0,ui_mint));if !s.menu{head.spawn(button(Click::Menu,true)).with_child(text("Menu",15.0,ui_ink));head.spawn(button(Click::Save,s.network.is_none())).with_child(text("Save · F5",15.0,ui_ink));}});
 
@@ -981,7 +1056,7 @@ fn render(
                 map.spawn((Pickable::IGNORE,Node{position_type:PositionType::Absolute,left:Val::Px(12.0),top:Val::Px(10.0),..default()})).with_child((Pickable::IGNORE,text("THE BIOFILM METROPOLIS",18.0,ui_mint)));
                 for id in &c.location_order {
                     let l = &c.locations[id];
-                    let p = city::position(id,c);
+                    let p = city::plate(id,c);
                     let landmark = city::destination(id,c);
                     let cost = rules::travel_cost(c,a,id).unwrap_or(0);
                     // The illustration is a real input surface, not just decoration.
@@ -989,13 +1064,13 @@ fn render(
                     map.spawn(button(Click::Game(GameCommand::Travel{location:id.clone()}),true))
                         .insert((city::Landmark,Node{position_type:PositionType::Absolute,left:Val::Percent(landmark.x-7.),top:Val::Percent(landmark.y-5.),width:Val::Percent(14.),height:Val::Percent(10.),border:UiRect::all(Val::Px(2.)),border_radius:BorderRadius::MAX,..default()},BackgroundColor(Color::NONE),BorderColor::all(Color::NONE)));
                     map.spawn(button(Click::Game(GameCommand::Travel{location:id.clone()}),true))
-                        .insert((Node{position_type:PositionType::Absolute,left:Val::Percent(p.x),top:Val::Percent(p.y),padding:UiRect::all(Val::Px(8.0)),width:Val::Percent(23.0),border_radius:BorderRadius::all(Val::Px(8.0)),..default()},BackgroundColor(if a.location==*id{Color::srgba(0.10,0.29,0.27,0.94)}else{Color::srgba(0.04,0.12,0.16,0.88)})))
+                        .insert((Node{position_type:PositionType::Absolute,left:Val::Percent(p.x),top:Val::Percent(p.y),padding:UiRect::all(Val::Px(8.0)),width:Val::Percent(city::PLATE_W),border_radius:BorderRadius::all(Val::Px(8.0)),..default()},BackgroundColor(if art::get(&art::building(id)).is_some(){if a.location==*id{Color::srgba(0.10,0.29,0.27,0.62)}else{Color::srgba(0.04,0.12,0.16,0.50)}}else if a.location==*id{Color::srgba(0.10,0.29,0.27,0.94)}else{Color::srgba(0.04,0.12,0.16,0.88)})))
                         .with_child(text(format!("{}{}\n{}",if a.location==*id{"◉ "}else{""},l.short,if a.location==*id{"You are here".into()}else if cost>a.atp{format!("Needs {cost} ATP · have {}",a.atp)}else{format!("{cost} ATP")}),14.0,if a.location==*id{ui_mint}else{ui_ink}));
                 }
                 for (actor,handle,label,color) in [(seat,portrait.clone(),"YOU",ui_mint),(1-seat,rival.clone(),"RIVAL",Color::srgb(1.,0.66,0.48))] {
                     map.spawn((Pickable::IGNORE,city::CellMarker(actor),UiTransform::default(),Node{position_type:PositionType::Absolute,width:Val::Percent(100.),height:Val::Percent(100.),..default()})).with_children(|marker|{
-                        marker.spawn((Pickable::IGNORE,CellPulse,UiTransform::default(),ImageNode::new(handle),Node{position_type:PositionType::Absolute,left:Val::Px(-24.),top:Val::Px(-24.),width:Val::Px(48.),height:Val::Px(48.),..default()}));
-                        marker.spawn((Pickable::IGNORE,Node{position_type:PositionType::Absolute,left:Val::Px(-21.),top:Val::Px(20.),padding:UiRect::axes(Val::Px(4.),Val::Px(2.)),border_radius:BorderRadius::all(Val::Px(4.)),..default()},BackgroundColor(ui_bg))).with_child((Pickable::IGNORE,text(label,10.,color)));
+                        marker.spawn((Pickable::IGNORE,CellPulse,UiTransform::default(),ImageNode::new(handle),Node{position_type:PositionType::Absolute,left:Val::Px(-mk/2.),top:Val::Px(-mk/2.),width:Val::Px(mk),height:Val::Px(mk),..default()}));
+                        marker.spawn((Pickable::IGNORE,Node{position_type:PositionType::Absolute,left:Val::Px(-(mk/2.-3.)),top:Val::Px(mk/2.-4.),padding:UiRect::axes(Val::Px(4.),Val::Px(2.)),border_radius:BorderRadius::all(Val::Px(4.)),..default()},BackgroundColor(ui_bg))).with_child((Pickable::IGNORE,text(label,10.,color)));
                     });
                 }
                 // Actor markers already show the cells. Keep the map footer clear
@@ -1003,7 +1078,7 @@ fn render(
                 map.spawn((Pickable::IGNORE,Node{position_type:PositionType::Absolute,left:Val::Px(12.0),right:Val::Px(12.0),bottom:Val::Px(8.0),..default()})).with_child((Pickable::IGNORE,text(if s.map_message.is_empty(){"Click a district picture or name; choose an action on the right."}else{&s.map_message},13.0,ui_mint)));
             });
             body.spawn((PanelScroll,panel_scroll,Node{width:Val::Percent(44.0),min_height:Val::Px(0.0),overflow:Overflow::scroll_y(),padding:UiRect::all(Val::Px(14.0)),..column()},BackgroundColor(ui_panel))).with_children(|panel|{
-                if s.inspect{panel.spawn(text("EXPRESSED ORGANELLES",22.0,ui_mint));let page=s.page.min(a.organelles.len().div_ceil(4).saturating_sub(1));for id in a.organelles.iter().skip(page*4).take(4){let o=&c.organelles[id];panel.spawn(text(o.name.clone(),18.0,ui_mint));panel.spawn(text(format!("{} {}",o.effect,o.science),14.0,ui_ink));}panel.spawn(button(Click::Page((page+1)%a.organelles.len().div_ceil(4).max(1)),true)).with_child(text("Next organelles",15.0,ui_ink));panel.spawn(button(Click::Inspect,true)).with_child(text("Back to district",15.0,ui_ink));
+                if s.inspect{panel.spawn(text("EXPRESSED ORGANELLES",22.0,ui_mint));let page=s.page.min(a.organelles.len().div_ceil(4).saturating_sub(1));for id in a.organelles.iter().skip(page*4).take(4){let o=&c.organelles[id];if let Some(icon)=organelle_icons.iter().find(|(k,_)|k==id).map(|(_,h)|h.clone()){panel.spawn(Node{column_gap:Val::Px(10.0),align_items:AlignItems::Center,..default()}).with_children(|row|{row.spawn((Pickable::IGNORE,ImageNode::new(icon),Node{width:Val::Px(40.0),height:Val::Px(40.0),..default()}));row.spawn(text(o.name.clone(),18.0,ui_mint));});}else{panel.spawn(text(o.name.clone(),18.0,ui_mint));}panel.spawn(text(format!("{} {}",o.effect,o.science),14.0,ui_ink));}panel.spawn(button(Click::Page((page+1)%a.organelles.len().div_ceil(4).max(1)),true)).with_child(text("Next organelles",15.0,ui_ink));panel.spawn(button(Click::Inspect,true)).with_child(text("Back to district",15.0,ui_ink));
                 }else if let Some(event)=g.pending_event.as_ref().and_then(|id|c.events.iter().find(|e|e.id==*id)){
                     panel.spawn(text(event.title.clone(),22.0,ui_mint));panel.spawn(text(event.extra.get("prompt").and_then(|v|v.as_str()).unwrap_or("Encounter"),16.0,ui_ink));for choice in &event.choices{let lock=turn::choice_lock(a,choice);panel.spawn(button(Click::Game(GameCommand::Choose{id:choice.id.clone()}),lock.is_none())).with_child(text(format!("{}{}",choice.label,lock.map(|l|format!(" · {l}")).unwrap_or_default()),15.0,ui_ink));}
                 }else{
@@ -1200,6 +1275,7 @@ mod tests {
             network: None,
             local: local::Queue::default(),
             menu: true,
+            started: false,
             dirty: true,
             specimen: 0,
             scenario: 0,
@@ -1219,6 +1295,7 @@ mod tests {
         .init_resource::<Assets<Image>>()
         .init_resource::<portrait::Cache>()
         .init_resource::<city::Artwork>()
+        .init_resource::<art::Icons>()
         .init_resource::<ButtonInput<KeyCode>>()
         .add_systems(Update, (render, scroll_screen).chain())
         .add_observer(interact);
@@ -1400,6 +1477,7 @@ mod tests {
             network: None,
             local: queue.clone(),
             menu: false,
+            started: true,
             dirty: false,
             specimen: 0,
             scenario: 0,
@@ -1476,6 +1554,7 @@ mod tests {
             network: None,
             local: local::Queue::default(),
             menu: false,
+            started: true,
             dirty: false,
             specimen: 0,
             scenario: 0,
@@ -1554,6 +1633,7 @@ mod tests {
             network: None,
             local: local::Queue::default(),
             menu: false,
+            started: true,
             dirty: false,
             specimen: 0,
             scenario: 0,
@@ -1589,6 +1669,351 @@ mod tests {
         assert!(session.dirty, "closing the name editor must redraw it");
     }
 
+    fn local(runtime: Runtime, save: PathBuf) -> Session {
+        Session {
+            runtime,
+            network: None,
+            local: local::Queue::default(),
+            menu: false,
+            started: true,
+            dirty: false,
+            specimen: 0,
+            scenario: 0,
+            difficulty: 1,
+            seed: 7,
+            page: 0,
+            message: String::new(),
+            map_message: String::new(),
+            save,
+            clock: FixedStep::from_hz(30.0),
+            visual_phase: 0.0,
+            smoke_until: None,
+            name_edit: None,
+            inspect: false,
+        }
+    }
+
+    /// A manual save, waited for: the offline queue saves on its own thread.
+    fn save_now(s: &mut Session) -> Result<(), String> {
+        start_local(s, None)?;
+        s.local.finish().map(|_| ())
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cytoville-main-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn new_game(content: Content) -> Runtime {
+        Runtime::new(content, "euglena", "fresh-daughter", "standard", 7, false).unwrap()
+    }
+
+    /// A save carries its own content. Continuing one made with a smaller content package must
+    /// not leave the menu's specimen and scenario choices pointing past its lists (the menu and
+    /// "Begin life" index them: Escape after Continue panicked).
+    #[test]
+    fn continuing_a_save_with_fewer_specimens_keeps_the_menu_in_range() {
+        let mut small = Content::builtin();
+        let last = small.specimen_order.pop().unwrap();
+        small.specimens.remove(&last);
+        for organelle in small.organelles.values_mut() {
+            organelle.only.retain(|s| *s != last);
+        }
+        let last = small.scenario_order.pop().unwrap();
+        small.scenarios.remove(&last);
+        small.validate().unwrap();
+        let dir = scratch("menu");
+        let mut s = local(new_game(small), dir.join("save.json"));
+        save_now(&mut s).unwrap();
+        let builtin = Content::builtin();
+        s.runtime = new_game(builtin.clone());
+        s.specimen = builtin.specimen_order.len() - 1;
+        s.scenario = builtin.scenario_order.len() - 1;
+        load(&mut s).unwrap();
+        let c = &s.runtime.content;
+        // what the menu draws and what "Begin life" starts
+        assert!(c.specimens.contains_key(&c.specimen_order[s.specimen]));
+        assert!(c.scenarios.contains_key(&c.scenario_order[s.scenario]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The loader refuses saves over MAX_SAVE_BYTES; the autosave must not replace a good save with one
+    /// the game itself will refuse to load (a large content package, a long trace).
+    #[test]
+    fn a_game_too_large_to_load_never_replaces_the_last_save() {
+        let dir = scratch("large");
+        let mut s = local(new_game(Content::builtin()), dir.join("save.json"));
+        save_now(&mut s).unwrap();
+        let mut big = Content::builtin();
+        big.specimens.get_mut("euglena").unwrap().blurb = "x".repeat(MAX_SAVE_BYTES + (1 << 20));
+        big.validate().unwrap();
+        s.runtime = new_game(big);
+        let result = save_now(&mut s);
+        load(&mut s).expect("the last save still loads");
+        assert!(s.runtime.content.specimens["euglena"].blurb.len() < 1024);
+        assert!(result.is_err(), "an unloadable save was written");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The resume ticket holds the seat's secret key. `mode(0o600)` applies only when the file is
+    /// created, so an existing world-readable ticket stayed world-readable.
+    #[cfg(unix)]
+    #[test]
+    fn the_resume_ticket_is_private_even_when_the_file_already_existed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("ticket");
+        let path = dir.join("connection.json");
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let ticket = serde_json::json!({"server": "tls://example:4280", "request": {"key": "secret"}});
+        save_ticket(path.to_str().unwrap(), &ticket).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "ticket mode {:o}", mode & 0o777);
+        let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written, ticket);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A new ticket replaces the old one whole (written beside it, then renamed over it): a
+    /// reader that opened the old ticket, or a crash part way through, never sees a truncated or
+    /// mixed ticket, which would leave the seat impossible to resume.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_resume_ticket_replaces_the_old_one_whole() {
+        use std::io::Read;
+        let dir = scratch("ticket-swap");
+        let path = dir.join("connection.json");
+        let old = serde_json::json!({"server": "127.0.0.1:4280", "request": {"key": "old-key"}});
+        save_ticket(path.to_str().unwrap(), &old).unwrap();
+        let mut reader = std::fs::File::open(&path).unwrap();
+        let new = serde_json::json!({"server": "127.0.0.1:4280", "request": {"key": "new"}});
+        save_ticket(path.to_str().unwrap(), &new).unwrap();
+        let mut seen = String::new();
+        reader.read_to_string(&mut seen).unwrap();
+        assert_eq!(seen, old.to_string(), "the ticket was rewritten in place");
+        let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written, new);
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left.len(), 1, "temporary file left behind: {left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Bytes this process has read so far (all threads), from `/proc/self/io`.
+    #[cfg(target_os = "linux")]
+    fn bytes_read() -> u64 {
+        std::fs::read_to_string("/proc/self/io")
+            .unwrap()
+            .lines()
+            .find_map(|l| l.strip_prefix("rchar:"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    /// The save and the settings files have size limits (32 MiB, 16 KiB); a file over the limit
+    /// is refused after reading at most the limit, not after reading all of it into memory.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_oversized_save_or_settings_file_is_refused_without_reading_it_whole() {
+        let dir = scratch("oversized");
+        let big = 512u64 << 20; // sparse: takes no disk space
+        let save_path = dir.join("save.json");
+        let settings_path = dir.join("settings.json");
+        for path in [&save_path, &settings_path, &settings_path.with_extension("art-pack")] {
+            std::fs::File::create(path).unwrap().set_len(big).unwrap();
+        }
+        let mut s = local(new_game(Content::builtin()), save_path);
+        let before = bytes_read();
+        assert!(load(&mut s).is_err());
+        let loaded = settings::Settings::load(settings_path);
+        let read = bytes_read() - before;
+        assert_eq!(loaded.preferences.art_pack, None);
+        assert!(read < 64 << 20, "read {} MiB to refuse three oversized files", read >> 20);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The runtime lets a game grow to MAX_TRACE_EVENTS trace events; such a game must still
+    /// save and continue (at 8 MiB the save refused it from about 41 000 events on).
+    #[test]
+    fn a_game_with_a_full_trace_still_saves_and_continues() {
+        let dir = scratch("full-trace");
+        let mut rt = new_game(Content::builtin());
+        rt.dispatch(0, &GameCommand::EndTurn).unwrap();
+        let mut v = serde_json::to_value(&rt).unwrap();
+        let full = cytoville_runtime::MAX_TRACE_EVENTS as u64;
+        {
+            let trace = &mut v["trace"];
+            let trope = trace["tropes"].as_array().unwrap().last().unwrap().clone();
+            let event = trace["events"].as_array().unwrap().last().unwrap().clone();
+            let have = trace["events"].as_array().unwrap().len() as u64;
+            for id in have + 1..=full {
+                let mut t = trope.clone();
+                t["id"] = serde_json::json!(id);
+                trace["tropes"].as_array_mut().unwrap().push(t);
+                let mut e = event.clone();
+                e["id"] = serde_json::json!(id);
+                e["trope"] = serde_json::json!(id);
+                e["caused_by"] = serde_json::json!([id - 1]);
+                trace["events"].as_array_mut().unwrap().push(e);
+            }
+        }
+        let grown: Runtime = serde_json::from_value(v).unwrap();
+        grown.validate().unwrap();
+        let mut s = local(grown, dir.join("save.json"));
+        assert_eq!(save_now(&mut s), Ok(()), "a full game must save");
+        s.runtime = new_game(Content::builtin());
+        assert_eq!(load(&mut s), Ok(()), "and continue");
+        assert_eq!(s.runtime.trace.events.len() as u64, full);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `--package`, `--resume-file` and a package without the starting specimen or scenario
+    /// end the game with a message, not a panic and a backtrace.
+    #[test]
+    fn a_bad_package_or_resume_file_is_a_message_not_a_crash() {
+        let dir = scratch("startup");
+        let file = |name: &str, text: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            path.to_str().unwrap().to_string()
+        };
+        let missing = dir.join("missing.json");
+        let outcome = |f: &dyn Fn() -> Result<(), String>| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(Ok(()))
+        };
+        for path in [missing.to_str().unwrap().to_string(), file("junk.json", "not json"), file("other.json", "{}")] {
+            let result = outcome(&|| load_package(&path).map(|_| ()));
+            assert!(result.is_err(), "package {path}: no message");
+        }
+        for (name, text) in [
+            ("none.json", "[]"),
+            ("no-server.json", r#"{"request": {"op": "resume"}}"#),
+            ("number.json", r#"{"server": 4280, "request": {}}"#),
+        ] {
+            let path = file(name, text);
+            let result = outcome(&|| read_resume_ticket(&path).map(|_| ()));
+            assert!(result.is_err(), "resume file {name}: no message");
+        }
+        let missing = missing.to_str().unwrap().to_string();
+        assert!(outcome(&|| read_resume_ticket(&missing).map(|_| ())).is_err());
+        let good = file("good.json", r#"{"server": "127.0.0.1:4280", "request": {"op": "resume", "key": "k"}}"#);
+        let (server, request) = read_resume_ticket(&good).unwrap();
+        assert_eq!((server.as_str(), &request["op"]), ("127.0.0.1:4280", &serde_json::json!("resume")));
+        let mut no_start = Content::builtin();
+        no_start.scenario_order.retain(|s| s != "fresh-daughter");
+        no_start.scenarios.remove("fresh-daughter");
+        let result = outcome(&|| start_game(no_start.clone(), 1, 7).map(|_| ()));
+        assert!(result.is_err(), "a package without the starting scenario: no message");
+        assert!(start_game(Content::builtin(), 1, 7).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// On the title screen the runtime is the unstarted game made at launch: F5 there must not
+    /// write it over the save that Continue would load.
+    #[test]
+    fn f5_on_the_title_screen_keeps_the_save() {
+        let dir = scratch("title-f5");
+        let path = dir.join("save.json");
+        std::fs::write(&path, b"earlier game").unwrap();
+        let mut s = local(new_game(Content::builtin()), path.clone());
+        s.menu = true;
+        s.started = false;
+        let mut app = App::new();
+        app.insert_resource(s)
+            .insert_resource(settings::Settings::default())
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<bevy::input::keyboard::KeyboardInput>()
+            .add_systems(Update, keyboard);
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::F5);
+        app.update();
+        assert_eq!(std::fs::read(&path).unwrap(), b"earlier game");
+        // In a game the key still saves.
+        app.world_mut().resource_mut::<Session>().menu = false;
+        app.world_mut().resource_mut::<Session>().started = true;
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::F5);
+        app.update();
+        // The save runs on the offline queue's thread: wait for it.
+        let queue = app.world().resource::<Session>().local.clone();
+        queue.finish().unwrap();
+        assert_ne!(std::fs::read(&path).unwrap(), b"earlier game");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Second review, 28 Nov. Escape on the title screen showed the unstarted launch game; F5 or
+    /// any accepted command (autosave) then wrote it over the save that Continue would load.
+    #[test]
+    fn escape_on_the_title_screen_keeps_the_save() {
+        let dir = scratch("title-escape");
+        let path = dir.join("save.json");
+        std::fs::write(&path, b"earlier game").unwrap();
+        let mut s = local(new_game(Content::builtin()), path.clone());
+        s.menu = true;
+        s.started = false;
+        let mut app = App::new();
+        app.insert_resource(s)
+            .insert_resource(settings::Settings::default())
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<bevy::input::keyboard::KeyboardInput>()
+            .add_systems(Update, keyboard);
+        for key in [KeyCode::Escape, KeyCode::F5, KeyCode::Space] {
+            {
+                let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                keys.reset_all();
+                keys.press(key);
+            }
+            app.update();
+            assert!(app.world().resource::<Session>().menu, "{key:?} left the title screen");
+            assert_eq!(std::fs::read(&path).unwrap(), b"earlier game", "{key:?} replaced the save");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Second review, 28 Nov: in the menu of a game already begun, F5 saves that game (as before
+    /// this patch); only the title screen's unstarted game is kept from the save.
+    #[test]
+    fn f5_in_the_menu_of_a_begun_game_saves() {
+        let dir = scratch("menu-f5");
+        let path = dir.join("save.json");
+        std::fs::write(&path, b"earlier game").unwrap();
+        let mut s = local(new_game(Content::builtin()), path.clone());
+        s.menu = true;
+        let mut app = App::new();
+        app.insert_resource(s)
+            .insert_resource(settings::Settings::default())
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<bevy::input::keyboard::KeyboardInput>()
+            .add_systems(Update, keyboard);
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::F5);
+        app.update();
+        // The save runs on the offline queue's thread: wait for it.
+        let queue = app.world().resource::<Session>().local.clone();
+        queue.finish().unwrap();
+        assert_ne!(std::fs::read(&path).unwrap(), b"earlier game");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Save, then Continue in a fresh session: the same game comes back.
+    #[test]
+    fn a_saved_game_continues_where_it_was() {
+        let dir = scratch("roundtrip");
+        let mut s = local(new_game(Content::builtin()), dir.join("save.json"));
+        let mut other = new_game(Content::builtin());
+        other.game.revision += 5;
+        s.runtime.game.revision += 3;
+        save_now(&mut s).unwrap();
+        let expected = serde_json::to_value(&s.runtime).unwrap();
+        let mut fresh = local(other, dir.join("save.json"));
+        fresh.menu = true;
+        load(&mut fresh).unwrap();
+        assert_eq!(serde_json::to_value(&fresh.runtime).unwrap(), expected);
+        assert!(!fresh.menu, "Continue leaves the menu");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn network_updates_keep_native_state_when_game_is_unchanged() {
         let runtime = Runtime::new(
@@ -1620,6 +2045,7 @@ mod tests {
             }),
             local: local::Queue::default(),
             menu: false,
+            started: true,
             dirty: false,
             specimen: 0,
             scenario: 0,

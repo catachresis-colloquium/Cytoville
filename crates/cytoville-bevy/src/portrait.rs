@@ -14,10 +14,13 @@ struct Appearance {
     membrane: String,
     accent: String,
     pattern: String,
+    /// Painted art added, changed or removed while the game runs.
+    art: u64,
 }
 impl Appearance {
     fn of(a: &Actor, look: &Look) -> Self {
         Self {
+            art: crate::art::generation(),
             specimen: a.specimen.clone(),
             phase: a.phase.clone(),
             organelles: a.organelles.clone(),
@@ -57,6 +60,7 @@ impl Cache {
                 membrane: sp.body.clone(),
                 accent: sp.accent.clone(),
                 pattern: "plain".into(),
+                art: crate::art::generation(),
             },
             images,
         )
@@ -93,8 +97,42 @@ fn rgb(s: &str, fallback: [u8; 3]) -> [u8; 3] {
     }
     c
 }
+const N: usize = 256;
+
+/// A painted portrait, when `assets/art/specimens/<id>.png` exists. The
+/// membrane pattern the player chose is still laid over it, so customising a
+/// cell keeps working; organelles show in the panel's icons instead.
+fn painted(picture: &crate::art::Picture, look: &Appearance) -> Image {
+    let mut square = picture.square(N);
+    let body = rgb(&look.membrane, [91, 219, 170]);
+    for py in 0..N {
+        for px in 0..N {
+            let k = (py * N + px) * 4;
+            if square.rgba[k + 3] < 64 {
+                continue;
+            }
+            let x = (px as f32 - 128.0) / 112.0;
+            let y = (py as f32 - 128.0) / 112.0;
+            let marked = match look.pattern.as_str() {
+                "spots" => ((x * 13.0).sin() * (y * 13.0).sin()) > 0.72,
+                "stripes" => (x * 32.0 + y * 12.0).sin() > 0.82,
+                _ => false,
+            };
+            if marked {
+                for c in 0..3 {
+                    square.rgba[k + c] =
+                        ((square.rgba[k + c] as u16 * 11 + body[c] as u16 * 9) / 20) as u8;
+                }
+            }
+        }
+    }
+    square.to_image()
+}
+
 fn image(a: &Appearance) -> Image {
-    const N: usize = 256;
+    if let Some(picture) = crate::art::get(&crate::art::specimen(&a.specimen)) {
+        return painted(&picture, a);
+    }
     let mut data = vec![0; N * N * 4];
     let body = rgb(&a.membrane, [91, 219, 170]);
     let accent = rgb(&a.accent, [250, 180, 80]);
@@ -212,6 +250,37 @@ fn image(a: &Appearance) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn painted_portrait_keeps_the_players_pattern() {
+        let rt = cytoville_runtime::Runtime::new(
+            cytoville_core::Content::builtin(),
+            "euglena",
+            "fresh-daughter",
+            "standard",
+            7,
+            false,
+        )
+        .unwrap();
+        let mut look = Appearance::of(&rt.game.actors[0], &rt.game.looks[0]);
+        look.membrane = "#ff0000".into();
+        // A 4x4 opaque white picture, scaled up to the portrait size.
+        let picture = crate::art::Picture {
+            w: 4,
+            h: 4,
+            rgba: [255u8, 255, 255, 255].repeat(16),
+        };
+        look.pattern = "plain".into();
+        let plain = painted(&picture, &look).data.unwrap();
+        look.pattern = "spots".into();
+        let spotted = painted(&picture, &look).data.unwrap();
+        assert_eq!(plain.len(), N * N * 4);
+        assert!(plain.chunks_exact(4).all(|p| p == [255, 255, 255, 255]));
+        let tinted = spotted
+            .chunks_exact(4)
+            .filter(|p| p[1] < 255 && p[3] == 255)
+            .count();
+        assert!(tinted > 0, "spots must tint the painted portrait");
+    }
     #[test]
     fn specimen_preview_matches_a_new_game_without_displacing_actor_textures() {
         let content = cytoville_core::Content::builtin();

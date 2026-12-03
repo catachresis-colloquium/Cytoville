@@ -108,6 +108,10 @@ impl Job {
                 let _timing = performance::Span::new("save_serialize_ms");
                 serde_json::to_vec(&runtime).map_err(|e| e.to_string())?
             };
+            // Never replace the last save with one that `load` would refuse.
+            if bytes.len() > super::MAX_SAVE_BYTES {
+                return Err("This game is too large to save; the last save is kept".into());
+            }
             let staged = {
                 let _timing = performance::Span::new("save_write_ms");
                 stage_checkpoint(&path, &bytes)
@@ -168,6 +172,8 @@ fn stage_checkpoint(path: &Path, bytes: &[u8]) -> std::io::Result<tempfile::Name
         .prefix(".cytoville-checkpoint-")
         .tempfile_in(parent)?;
     staged.write_all(bytes)?;
+    // Flushed to disk before it replaces the last save (a power cut must not leave an empty one).
+    staged.as_file().sync_all()?;
     Ok(staged)
 }
 
