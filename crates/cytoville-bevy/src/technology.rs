@@ -112,11 +112,9 @@ pub fn draw(root: &mut ChildSpawnerCommands, settings: &Settings) {
         INK,
     ));
     root.spawn(text(tech.limitation, 15., INK));
-    root.spawn(button(
-        Click::ResearchHarness,
-        settings.research_pending.is_none(),
-    ))
-    .with_child(text("Run local research harness · H", 16., MINT));
+    let ready = settings.research_pending.is_none();
+    root.spawn(button(Click::ResearchHarness, ready))
+        .with_child(text("Run local research harness · H", 16., MINT));
     if !settings.research_summary.is_empty() {
         root.spawn(text(&settings.research_summary, 15., INK));
     }
@@ -132,7 +130,8 @@ pub fn draw(root: &mut ChildSpawnerCommands, settings: &Settings) {
         ));
     if settings.contribute {
         root.spawn(text(tech.contribution, 15., INK));
-        root.spawn(text("AI can help explain a paper or draft an experiment. Check original sources and reproduce results; include tool versions and limitations.",14.,INK));
+        let ai_note = "AI can help explain a paper or draft an experiment. Check original sources and reproduce results; include tool versions and limitations.";
+        root.spawn(text(ai_note, 14., INK));
         root.spawn(Node {
             column_gap: Val::Px(8.),
             ..default()
@@ -158,5 +157,54 @@ pub fn open_source(selected: usize, project: bool) -> std::io::Result<()> {
     let mut command = std::process::Command::new("open");
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let mut command = std::process::Command::new("xdg-open");
-    command.arg(url).spawn().map(|_| ())
+    launch(command.arg(url)).map(|_| ())
+}
+
+/// Start `command` without waiting for it. A thread waits for it to exit, so a click does not
+/// leave a zombie process behind until the game ends (Unix). Returns its process id.
+fn launch(command: &mut std::process::Command) -> std::io::Result<u32> {
+    let (send, receive) = std::sync::mpsc::channel::<std::process::Child>();
+    std::thread::Builder::new()
+        .name("cytoville-opener".into())
+        .spawn(move || {
+            if let Ok(mut child) = receive.recv() {
+                let _ = child.wait();
+            }
+        })?;
+    let child = command.spawn()?;
+    let id = child.id();
+    if let Err(std::sync::mpsc::SendError(mut child)) = send.send(child) {
+        let _ = child.wait();
+    }
+    Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A browser launch must not leave a zombie process behind for every click: the opener
+    /// (`xdg-open`, `open`) is waited for once it exits.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launched_opener_is_reaped_when_it_exits() {
+        let pid = launch(&mut std::process::Command::new("true")).unwrap();
+        let state = || {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|s| {
+                    s.rsplit_once(')')
+                        .and_then(|(_, rest)| rest.trim_start().chars().next())
+                })
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while state().is_some() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            state(),
+            None,
+            "process {pid} is still there (Z = zombie, never waited for)",
+        );
+    }
 }

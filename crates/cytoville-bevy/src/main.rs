@@ -11,6 +11,7 @@ use cytoville_core::{Command as GameCommand, Content, actions, rules, turn};
 use cytoville_runtime::Runtime;
 use enaction_time::FixedStep;
 use std::{path::PathBuf, time::Instant};
+mod art;
 mod city;
 mod local;
 mod performance;
@@ -29,6 +30,8 @@ struct Session {
     network: Option<network::Network>,
     local: local::Queue,
     menu: bool,
+    /// A game was begun or loaded: false on the title screen at launch, whose runtime is unstarted.
+    started: bool,
     dirty: bool,
     specimen: usize,
     scenario: usize,
@@ -156,25 +159,32 @@ fn main() {
         user_settings.preferences.frame_queue = 1;
     }
     let preferred_difficulty = user_settings.preferences.difficulty;
+    // Art pack: `--art-pack <id|path|off>`, else the saved choice. CYTOVILLE_ART set by a script
+    // (screenshots, tests) wins over the saved choice so its pictures stay reproducible.
+    let art_wanted = arg("--art-pack").or_else(|| {
+        std::env::var_os("CYTOVILLE_ART")
+            .is_none()
+            .then(|| user_settings.preferences.art_pack.clone())
+            .flatten()
+    });
+    let mut art_notice = String::new();
+    if let Some(wanted) = art_wanted {
+        match art::resolve(&wanted, &art::available()) {
+            Some(pack) => art::launch(&pack),
+            None => {
+                art_notice = format!("Art pack '{wanted}' was not found; using the default art.");
+            }
+        }
+    }
     let seed = arg("--seed").and_then(|s| s.parse().ok()).unwrap_or(7);
     let mut content = Content::builtin();
     if let Some(path) = arg("--package") {
-        let v: cytoville_core::package::Package =
-            serde_json::from_slice(&std::fs::read(path).expect("read package"))
-                .expect("parse package");
-        content = v.load().expect("valid content package");
+        content = load_package(&path).unwrap_or_else(|e| startup_failed(&e));
     }
-    let mut runtime = Runtime::new(
-        content,
-        "euglena",
-        "fresh-daughter",
-        ["gentle", "standard", "fierce"][preferred_difficulty],
-        seed,
-        false,
-    )
-    .expect("new game");
+    let mut runtime =
+        start_game(content, preferred_difficulty, seed).unwrap_or_else(|e| startup_failed(&e));
     let mut network = None;
-    let mut message = String::new();
+    let mut message = art_notice;
     if args
         .iter()
         .any(|s| ["--host", "--join", "--resume", "--resume-file"].contains(&s.as_str()))
@@ -187,22 +197,21 @@ fn main() {
             serde_json::json!({"op":if args.contains(&"--resume".into()){"resume"}else{"join"},"session":session,"key":arg("--key").unwrap_or_default()})
         };
         let (address, request) = if let Some(file) = arg("--resume-file") {
-            let ticket: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(file).expect("read resume file"))
-                    .expect("resume JSON");
-            (
-                ticket["server"].as_str().expect("server").to_string(),
-                ticket["request"].clone(),
-            )
+            read_resume_ticket(&file).unwrap_or_else(|e| startup_failed(&e))
         } else {
             (address, request)
         };
         match network::Network::start(address, request) {
             Ok((net, remote)) => {
-                message = if net.invitation.is_empty() {
+                let net_msg = if net.invitation.is_empty() {
                     format!("Connected as cell {}", net.seat + 1)
                 } else {
                     format!("Invitation key: {}", net.invitation)
+                };
+                message = if message.is_empty() {
+                    net_msg
+                } else {
+                    format!("{message} · {net_msg}")
                 };
                 runtime = remote;
                 let path = arg("--connection-file").unwrap_or("cytoville-connection.json".into());
@@ -250,6 +259,7 @@ fn main() {
         .insert_resource(ClearColor(BG))
         .init_resource::<portrait::Cache>()
         .init_resource::<city::Artwork>()
+        .init_resource::<art::Icons>()
         .init_resource::<city::Motion>()
         .insert_resource(user_settings)
         .insert_resource(Session {
@@ -257,6 +267,7 @@ fn main() {
             network,
             local: local_work.clone(),
             menu,
+            started: !menu,
             dirty: true,
             specimen: 0,
             scenario: 0,
@@ -294,6 +305,7 @@ fn main() {
             Update,
             (
                 local_updates,
+                art_watch,
                 keyboard,
                 network_updates,
                 settings::apply,
@@ -341,18 +353,55 @@ fn main() {
         std::process::exit(1);
     }
 }
-fn save_ticket(path: &str, ticket: &serde_json::Value) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+/// A file given on the command line that cannot be used: say why and exit with status 1,
+/// instead of a panic and a backtrace.
+fn startup_failed(message: &str) -> ! {
+    eprintln!("Cytoville cannot start: {message}");
+    std::process::exit(1)
+}
+/// The content package at `path` (`--package`).
+fn load_package(path: &str) -> Result<Content, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read the package {path}: {e}"))?;
+    let package: cytoville_core::package::Package = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("{path} is not a content package: {e}"))?;
+    let result = package.load();
+    result.map_err(|e| format!("the package {path} is not valid: {e}"))
+}
+/// The local game the title menu starts from: euglena in fresh-daughter.
+fn start_game(content: Content, difficulty: usize, seed: u32) -> Result<Runtime, String> {
+    let difficulty = ["gentle", "standard", "fierce"]
+        .get(difficulty)
+        .copied()
+        .unwrap_or("standard");
+    let game = Runtime::new(
+        content,
+        "euglena",
+        "fresh-daughter",
+        difficulty,
+        seed,
+        false,
+    );
+    game.map_err(|e| format!("this content cannot start euglena in fresh-daughter: {e}"))
+}
+/// The server and resume request of a ticket written by [`save_ticket`] (`--resume-file`).
+fn read_resume_ticket(path: &str) -> Result<(String, serde_json::Value), String> {
+    let bytes =
+        std::fs::read(path).map_err(|e| format!("cannot read the resume file {path}: {e}"))?;
+    let ticket: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("{path} is not a resume file: {e}"))?;
+    let server = ticket["server"]
+        .as_str()
+        .ok_or_else(|| format!("the resume file {path} names no server"))?;
+    if !ticket["request"].is_object() {
+        return Err(format!("the resume file {path} holds no resume request"));
     }
-    let mut file = options.open(path)?;
-    file.write_all(&serde_json::to_vec(ticket)?)?;
-    Ok(())
+    Ok((server.to_string(), ticket["request"].clone()))
+}
+fn save_ticket(path: &str, ticket: &serde_json::Value) -> std::io::Result<()> {
+    // Private (it holds the seat's resume key) and replaced whole: a crash part way through
+    // never leaves an empty ticket that cannot resume the seat.
+    let bytes = serde_json::to_vec(ticket)?;
+    settings::write_replacing(std::path::Path::new(path), &bytes, true)
 }
 fn start_local(s: &mut Session, command: Option<GameCommand>) -> Result<(), String> {
     if s.network.is_some() {
@@ -401,13 +450,25 @@ fn load(s: &mut Session) -> Result<(), String> {
     if s.local.is_some() {
         return Err("Finish saving before loading another game.".into());
     }
-    let bytes = std::fs::read(&s.save).map_err(|e| e.to_string())?;
-    if bytes.len() > 8 * 1024 * 1024 {
-        return Err("Save too large".into());
-    }
+    // An oversized save is refused after reading at most the limit, not all of it.
+    let bytes = settings::read_capped(&s.save, local::MAX_SAVE_BYTES as u64).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::FileTooLarge {
+            "Save too large".to_string()
+        } else {
+            e.to_string()
+        }
+    })?;
     let rt: Runtime = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     rt.validate()?;
     s.runtime = rt;
+    // A save brings its own content: keep the menu's choices inside its lists.
+    if s.specimen >= s.runtime.content.specimen_order.len() {
+        s.specimen = 0;
+    }
+    if s.scenario >= s.runtime.content.scenario_order.len() {
+        s.scenario = 0;
+    }
+    s.started = true;
     s.menu = false;
     s.page = 0;
     Ok(())
@@ -513,6 +574,7 @@ fn interact(
             }) {
                 Ok(rt) => {
                     s.runtime = rt;
+                    s.started = true;
                     s.menu = false;
                     s.page = 0;
                     s.message.clear();
@@ -525,7 +587,11 @@ fn interact(
                 s.message = e;
             }
         }
-        Click::Save => save(&mut s),
+        Click::Save => {
+            if s.started {
+                save(&mut s);
+            }
+        }
         Click::Menu => {
             if s.network.is_none() {
                 s.menu = true;
@@ -731,8 +797,15 @@ fn keyboard(
         return;
     }
     typed.clear();
-    if keys.just_pressed(KeyCode::F5) {
+    // Not on the title screen, whose unstarted game would replace the save.
+    if keys.just_pressed(KeyCode::F5) && s.started {
         save(&mut s);
+    }
+    if keys.just_pressed(KeyCode::F7) {
+        let back = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+        s.message = settings.cycle_art_pack(!back);
+        art::refresh();
+        s.dirty = true;
     }
     if keys.just_pressed(KeyCode::F9) && s.network.is_none() {
         if let Err(e) = load(&mut s) {
@@ -740,10 +813,12 @@ fn keyboard(
         }
         s.dirty = true;
     }
-    if keys.just_pressed(KeyCode::Space) && !s.menu {
+    if keys.just_pressed(KeyCode::Space) && !s.menu && s.started {
         command(&mut s, GameCommand::EndTurn);
     }
-    if keys.just_pressed(KeyCode::Escape) && s.network.is_none() && !s.local.is_some() {
+    // On the title screen there is no game to go back to; while saving locally, keep state steady.
+    let can_toggle = s.network.is_none() && s.started && !s.local.is_some();
+    if keys.just_pressed(KeyCode::Escape) && can_toggle {
         s.menu = !s.menu;
         s.dirty = true;
     }
@@ -839,6 +914,19 @@ fn scroll_screen(
         }
     }
 }
+/// Painted art can be added, replaced or removed while the game runs (the
+/// pictures may still be being generated): look about once a second and redraw
+/// when something changed.
+fn art_watch(time: Res<Time>, mut since: Local<f32>, mut s: ResMut<Session>) {
+    *since += time.delta_secs();
+    if *since < 1.0 {
+        return;
+    }
+    *since = 0.0;
+    if art::refresh() {
+        s.dirty = true;
+    }
+}
 fn render(
     mut commands: Commands,
     mut s: ResMut<Session>,
@@ -846,6 +934,7 @@ fn render(
     mut images: ResMut<Assets<Image>>,
     mut portraits: ResMut<portrait::Cache>,
     mut artwork: ResMut<city::Artwork>,
+    mut icons: ResMut<art::Icons>,
     settings: Res<settings::Settings>,
 ) {
     if !s.dirty {
@@ -938,88 +1027,636 @@ fn render(
         )
     };
     let city_image = (!s.menu).then(|| artwork.get(c, &mut images));
-    commands.spawn((screen,ScrollArea,scroll,Node{width:Val::Percent(100.0),height:Val::Percent(100.0),padding:UiRect::all(Val::Px(24.0)),overflow:Overflow::scroll_y(),..column()},BackgroundColor(ui_bg))).with_children(|root|{
-        root.spawn(Node{align_items:AlignItems::Center,justify_content:JustifyContent::SpaceBetween,..default()}).with_children(|head|{head.spawn(text("CYTOVILLE",32.0,ui_mint));head.spawn(text("ONE CELL. ONE LIFETIME. A WHOLE CITY.",15.0,ui_ink));head.spawn(button(Click::Settings,true)).with_child(text("Settings",15.0,ui_mint));if !s.menu{head.spawn(button(Click::Menu,true)).with_child(text("Menu",15.0,ui_ink));head.spawn(button(Click::Save,s.network.is_none())).with_child(text("Save · F5",15.0,ui_ink));}});
+    // Painted organelle icons (`assets/art/organelles/<id>.png`), if any.
+    let organelle_icons: Vec<(String, Handle<Image>)> = if s.inspect {
+        let total_pages = a.organelles.len().div_ceil(4).max(1);
+        let page = s.page.min(total_pages - 1);
+        a.organelles
+            .iter()
+            .skip(page * 4)
+            .take(4)
+            .filter_map(|id| {
+                icons
+                    .get(&art::organelle(id), 64, &mut images)
+                    .map(|h| (id.clone(), h))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let lay = art::layout();
+    let mk = lay.marker as f32;
+    let plates = city::plates(c);
+    commands
+        .spawn((
+            screen,
+            ScrollArea,
+            scroll,
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                padding: UiRect::all(Val::Px(24.0)),
+                overflow: Overflow::scroll_y(),
+                ..column()
+            },
+            BackgroundColor(ui_bg),
+        ))
+        .with_children(|root| {
+            root.spawn(Node {
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceBetween,
+                ..default()
+            })
+            .with_children(|head| {
+                head.spawn(text("CYTOVILLE", 32.0, ui_mint));
+                head.spawn(text("ONE CELL. ONE LIFETIME. A WHOLE CITY.", 15.0, ui_ink));
+                head.spawn(button(Click::Settings, true))
+                    .with_child(text("Settings", 15.0, ui_mint));
+                if !s.menu {
+                    head.spawn(button(Click::Menu, true))
+                        .with_child(text("Menu", 15.0, ui_ink));
+                    head.spawn(button(Click::Save, s.network.is_none()))
+                        .with_child(text("Save · F5", 15.0, ui_ink));
+                }
+            });
 
-        if !s.message.is_empty(){root.spawn(text(s.message.clone(),15.0,Color::srgb(1.0,0.75,0.38)));}
-        if let Some(name)=&s.name_edit{root.spawn(text(format!("Name: {name}_   Enter to save · Escape to cancel"),20.0,ui_mint));}
-        if s.menu{
-            root.spawn(text("A protist life simulation and time-management strategy",23.0,ui_ink));root.spawn(text("Develop one cell through its ontogeny. Earn biomass, express organelles and finish your checklist before your rival.",17.0,ui_ink));root.spawn(text("CHOOSE YOUR SPECIMEN",16.0,ui_mint));
-            root.spawn(Node{flex_wrap:FlexWrap::Wrap,column_gap:Val::Px(8.0),row_gap:Val::Px(8.0),..default()}).with_children(|row|{for(i,id)in c.specimen_order.iter().enumerate(){row.spawn(button(Click::Specimen(i),true)).with_child(text(format!("{}{}",if s.specimen==i{"● "}else{""},c.specimens[id].name),17.0,ui_ink));}});
-            let sp=&c.specimens[&c.specimen_order[s.specimen]];root.spawn(text(format!("{} · {}",sp.latin,sp.title),20.0,ui_mint));root.spawn(text(sp.blurb.clone(),17.0,ui_ink));root.spawn(text("CHOOSE YOUR CELL CYCLE",16.0,ui_mint));
-            root.spawn(Node{column_gap:Val::Px(24.0),flex_shrink:0.0,..default()}).with_children(|selection|{
-                selection.spawn(Node{width:Val::Percent(64.0),..column()}).with_children(|choices|{
-                    for(i,id)in c.scenario_order.iter().enumerate(){choices.spawn(button(Click::Scenario(i),true)).with_child(text(format!("{}{} · {} cycles",if s.scenario==i{"● "}else{""},c.scenarios[id].name,c.scenarios[id].turn_limit),18.0,ui_ink));}
-                    choices.spawn(Node{column_gap:Val::Px(10.0),flex_wrap:FlexWrap::Wrap,..default()}).with_children(|row|{for(i,name)in["Gentle","Standard","Fierce"].iter().enumerate(){row.spawn(button(Click::Difficulty(i),true)).with_child(text(format!("{}{}",if s.difficulty==i{"● "}else{""},name),16.0,ui_ink));}});
-                    choices.spawn(Node{column_gap:Val::Px(12.0),margin:UiRect::top(Val::Px(12.0)),flex_wrap:FlexWrap::Wrap,..default()}).with_children(|row|{row.spawn(button(Click::Start,true)).with_child(text("Begin life →",22.0,ui_mint));row.spawn(button(Click::Continue,true)).with_child(text("Continue · F9",20.0,ui_ink));});
+            if !s.message.is_empty() {
+                let warn = Color::srgb(1.0, 0.75, 0.38);
+                root.spawn(text(s.message.clone(), 15.0, warn));
+            }
+            if let Some(name) = &s.name_edit {
+                root.spawn(text(
+                    format!("Name: {name}_   Enter to save · Escape to cancel"),
+                    20.0,
+                    ui_mint,
+                ));
+            }
+            if s.menu {
+                root.spawn(text(
+                    "A protist life simulation and time-management strategy",
+                    23.0,
+                    ui_ink,
+                ));
+                root.spawn(text(
+                    "Develop one cell through its ontogeny. Earn biomass, express organelles and finish your checklist before your rival.",
+                    17.0,
+                    ui_ink,
+                ));
+                root.spawn(text("CHOOSE YOUR SPECIMEN", 16.0, ui_mint));
+                root.spawn(Node {
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: Val::Px(8.0),
+                    row_gap: Val::Px(8.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    for (i, id) in c.specimen_order.iter().enumerate() {
+                        let mark = if s.specimen == i { "● " } else { "" };
+                        let label = format!("{mark}{}", c.specimens[id].name);
+                        row.spawn(button(Click::Specimen(i), true))
+                            .with_child(text(label, 17.0, ui_ink));
+                    }
                 });
-                selection.spawn((Node{flex_grow:1.0,flex_basis:Val::Px(0.0),padding:UiRect::all(Val::Px(16.0)),align_items:AlignItems::Center,border_radius:BorderRadius::all(Val::Px(18.0)),..column()},BackgroundColor(ui_panel))).with_children(|preview|{
-                    preview.spawn(text(sp.name.clone(),23.0,ui_mint));
-                    preview.spawn((Pickable::IGNORE,CellPulse,UiTransform::default(),ImageNode::new(portrait.clone()),Node{width:Val::Px(180.0),height:Val::Px(180.0),flex_shrink:0.0,..default()}));
-                    preview.spawn(text("YOUR CELL · AT THE START OF LIFE",13.0,ui_mint));
-                    let organelles=sp.start_organelles.iter().map(|id|c.organelles[id].name.as_str()).collect::<Vec<_>>().join(" · ");
-                    preview.spawn(text(organelles,14.0,ui_ink));
+                let sp = &c.specimens[&c.specimen_order[s.specimen]];
+                root.spawn(text(format!("{} · {}", sp.latin, sp.title), 20.0, ui_mint));
+                root.spawn(text(sp.blurb.clone(), 17.0, ui_ink));
+                root.spawn(text("CHOOSE YOUR CELL CYCLE", 16.0, ui_mint));
+                root.spawn(Node {
+                    column_gap: Val::Px(24.0),
+                    flex_shrink: 0.0,
+                    ..default()
+                })
+                .with_children(|selection| {
+                    selection
+                        .spawn(Node {
+                            width: Val::Percent(64.0),
+                            ..column()
+                        })
+                        .with_children(|choices| {
+                            for (i, id) in c.scenario_order.iter().enumerate() {
+                                let mark = if s.scenario == i { "● " } else { "" };
+                                let sc = &c.scenarios[id];
+                                let cycles = sc.turn_limit;
+                                let label = format!("{mark}{} · {cycles} cycles", sc.name);
+                                choices
+                                    .spawn(button(Click::Scenario(i), true))
+                                    .with_child(text(label, 18.0, ui_ink));
+                            }
+                            choices
+                                .spawn(Node {
+                                    column_gap: Val::Px(10.0),
+                                    flex_wrap: FlexWrap::Wrap,
+                                    ..default()
+                                })
+                                .with_children(|row| {
+                                    for (i, name) in
+                                        ["Gentle", "Standard", "Fierce"].iter().enumerate()
+                                    {
+                                        let mark = if s.difficulty == i { "● " } else { "" };
+                                        let label = format!("{mark}{name}");
+                                        row.spawn(button(Click::Difficulty(i), true))
+                                            .with_child(text(label, 16.0, ui_ink));
+                                    }
+                                });
+                            choices
+                                .spawn(Node {
+                                    column_gap: Val::Px(12.0),
+                                    margin: UiRect::top(Val::Px(12.0)),
+                                    flex_wrap: FlexWrap::Wrap,
+                                    ..default()
+                                })
+                                .with_children(|row| {
+                                    row.spawn(button(Click::Start, true))
+                                        .with_child(text("Begin life →", 22.0, ui_mint));
+                                    row.spawn(button(Click::Continue, true))
+                                        .with_child(text("Continue · F9", 20.0, ui_ink));
+                                });
+                        });
+                    selection
+                        .spawn((
+                            Node {
+                                flex_grow: 1.0,
+                                flex_basis: Val::Px(0.0),
+                                padding: UiRect::all(Val::Px(16.0)),
+                                align_items: AlignItems::Center,
+                                border_radius: BorderRadius::all(Val::Px(18.0)),
+                                ..column()
+                            },
+                            BackgroundColor(ui_panel),
+                        ))
+                        .with_children(|preview| {
+                            preview.spawn(text(sp.name.clone(), 23.0, ui_mint));
+                            preview.spawn((
+                                Pickable::IGNORE,
+                                CellPulse,
+                                UiTransform::default(),
+                                ImageNode::new(portrait.clone()),
+                                Node {
+                                    width: Val::Px(180.0),
+                                    height: Val::Px(180.0),
+                                    flex_shrink: 0.0,
+                                    ..default()
+                                },
+                            ));
+                            preview.spawn(text("YOUR CELL · AT THE START OF LIFE", 13.0, ui_mint));
+                            let organelles = sp
+                                .start_organelles
+                                .iter()
+                                .map(|id| c.organelles[id].name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" · ");
+                            preview.spawn(text(organelles, 14.0, ui_ink));
+                        });
+                });
+                root.spawn(text(
+                    "Click a district on the map, then choose an action in its panel. Spend ATP to travel and act; earn biomass through work. Feed and rest before ending a cycle (Space), when your rival takes its turn. Accepted actions autosave; Continue (F9) restores your game.",
+                    16.0,
+                    ui_ink,
+                ));
+                root.spawn((
+                    Node {
+                        padding: UiRect::all(Val::Px(16.0)),
+                        flex_shrink: 0.0,
+                        ..column()
+                    },
+                    BackgroundColor(ui_panel),
+                ))
+                .with_children(|brief| {
+                    let scenario = &c.scenarios[&c.scenario_order[s.scenario]];
+                    brief.spawn(text(format!("YOUR GOAL · {}", scenario.name), 18.0, ui_mint));
+                    brief.spawn(text(
+                        "Complete every objective before the rival cell and before the final cycle. Click a district, then choose an action in its panel. Scroll or use Page Up / Page Down for more.",
+                        15.0,
+                        ui_ink,
+                    ));
+                    for q in &scenario.quests {
+                        brief.spawn(text(format!("○ {}", q.label), 15.0, ui_ink));
+                    }
+                });
+                return;
+            }
+            let turns = c.scenarios[&g.scenario_id].turn_limit;
+            let weather = &c.weather[&g.weather].name;
+            let forecast = &c.weather[&g.forecast].name;
+            root.spawn(text(
+                format!(
+                    "CYCLE {} / {} · {} → {} | {} · {}",
+                    g.turn, turns, weather, forecast, a.name, a.phase
+                ),
+                18.0,
+                ui_ink,
+            ));
+            root.spawn(text(
+                format!(
+                    "ATP {} / {}     Biomass {} μg C     Nutrition {:.0}%     Stress {:.0}%     Size {:.1}%     Genes T{}",
+                    a.atp, a.atp_max, a.biomass, a.nutrition, a.stress, a.size, a.transcription
+                ),
+                20.0,
+                ui_mint,
+            ));
+            if g.status != "playing" {
+                let summary = g
+                    .winner
+                    .map(|i| format!("{} completed the checklist", g.actors[i].name))
+                    .unwrap_or_else(|| "The biofilm exhausted its nutrients".into());
+                let banner = format!("{} · {}", g.status.to_uppercase(), summary);
+                root.spawn(text(banner, 25.0, ui_mint));
+            } else if g.active != seat {
+                root.spawn(text("Waiting for the other cell's turn…", 18.0, ui_ink));
+            }
+            root.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_grow: 1.0,
+                flex_basis: Val::Px(0.0),
+                min_height: Val::Px(360.0),
+                column_gap: Val::Px(18.0),
+                ..default()
+            })
+            .with_children(|body| {
+                body.spawn((
+                    Node {
+                        width: Val::Percent(56.0),
+                        height: Val::Percent(100.0),
+                        position_type: PositionType::Relative,
+                        ..default()
+                    },
+                    BackgroundColor(ui_panel),
+                ))
+                .with_children(|map| {
+                    let map_bg = city_image.clone().expect("playing city");
+                    map.spawn((
+                        Pickable::IGNORE,
+                        ImageNode::new(map_bg),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            width: Val::Percent(100.0),
+                            height: Val::Percent(100.0),
+                            ..default()
+                        },
+                    ));
+                    for i in 0..12 {
+                        let left = 4. + ((i * 37) % 90) as f32;
+                        let top = 24. + ((i * 19) % 60) as f32;
+                        let size = 4. + (i % 4) as f32 * 2.;
+                        let bubble_color = Color::srgba(0.4, 0.8, 0.7, 0.25);
+                        map.spawn((
+                            Pickable::IGNORE,
+                            city::Bubble(i as f32),
+                            UiTransform::default(),
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Percent(left),
+                                top: Val::Percent(top),
+                                width: Val::Px(size),
+                                height: Val::Px(size),
+                                border: UiRect::all(Val::Px(1.)),
+                                border_radius: BorderRadius::MAX,
+                                ..default()
+                            },
+                            BorderColor::all(bubble_color),
+                        ));
+                    }
+                    map.spawn((
+                        Pickable::IGNORE,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(12.0),
+                            top: Val::Px(10.0),
+                            ..default()
+                        },
+                    ))
+                    .with_child((
+                        Pickable::IGNORE,
+                        text("THE BIOFILM METROPOLIS", 18.0, ui_mint),
+                    ));
+                    for id in &c.location_order {
+                        let l = &c.locations[id];
+                        let p = plates[id];
+                        let landmark = city::destination(id, c);
+                        let cost = rules::travel_cost(c, a, id).unwrap_or(0);
+                        // The illustration is a real input surface, not just decoration.
+                        // Rejected travel still explains the authoritative reason.
+                        map.spawn(button(
+                            Click::Game(GameCommand::Travel {
+                                location: id.clone(),
+                            }),
+                            true,
+                        ))
+                        .insert((
+                            city::Landmark,
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Percent(landmark.x - 7.),
+                                top: Val::Percent(landmark.y - 5.),
+                                width: Val::Percent(14.),
+                                height: Val::Percent(10.),
+                                border: UiRect::all(Val::Px(2.)),
+                                border_radius: BorderRadius::MAX,
+                                ..default()
+                            },
+                            BackgroundColor(Color::NONE),
+                            BorderColor::all(Color::NONE),
+                        ));
+                        let has_art = art::has(&art::building(id));
+                        let here = a.location == *id;
+                        let plate_bg = match (has_art, here) {
+                            (true, true) => Color::srgba(0.10, 0.29, 0.27, 0.62),
+                            (true, false) => Color::srgba(0.04, 0.12, 0.16, 0.50),
+                            (false, true) => Color::srgba(0.10, 0.29, 0.27, 0.94),
+                            (false, false) => Color::srgba(0.04, 0.12, 0.16, 0.88),
+                        };
+                        let mark = if here { "◉ " } else { "" };
+                        let sub = if here {
+                            "You are here".into()
+                        } else if cost > a.atp {
+                            format!("Needs {cost} ATP · have {}", a.atp)
+                        } else {
+                            format!("{cost} ATP")
+                        };
+                        let label = format!("{mark}{}\n{sub}", l.short);
+                        let label_color = if here { ui_mint } else { ui_ink };
+                        map.spawn(button(
+                            Click::Game(GameCommand::Travel {
+                                location: id.clone(),
+                            }),
+                            true,
+                        ))
+                        .insert((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Percent(p.x),
+                                top: Val::Percent(p.y),
+                                padding: UiRect::all(Val::Px(8.0)),
+                                width: Val::Percent(city::PLATE_W),
+                                border_radius: BorderRadius::all(Val::Px(8.0)),
+                                ..default()
+                            },
+                            BackgroundColor(plate_bg),
+                        ))
+                        .with_child(text(label, 14.0, label_color));
+                    }
+                    let rival_color = Color::srgb(1., 0.66, 0.48);
+                    let markers = [
+                        (seat, portrait.clone(), "YOU", ui_mint),
+                        (1 - seat, rival.clone(), "RIVAL", rival_color),
+                    ];
+                    for (actor, handle, label, color) in markers {
+                        map.spawn((
+                            Pickable::IGNORE,
+                            city::CellMarker(actor),
+                            UiTransform::default(),
+                            Node {
+                                position_type: PositionType::Absolute,
+                                width: Val::Percent(100.),
+                                height: Val::Percent(100.),
+                                ..default()
+                            },
+                        ))
+                        .with_children(|marker| {
+                            marker.spawn((
+                                Pickable::IGNORE,
+                                CellPulse,
+                                UiTransform::default(),
+                                ImageNode::new(handle),
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    left: Val::Px(-mk / 2.),
+                                    top: Val::Px(-mk / 2.),
+                                    width: Val::Px(mk),
+                                    height: Val::Px(mk),
+                                    ..default()
+                                },
+                            ));
+                            marker
+                                .spawn((
+                                    Pickable::IGNORE,
+                                    Node {
+                                        position_type: PositionType::Absolute,
+                                        left: Val::Px(-(mk / 2. - 3.)),
+                                        top: Val::Px(mk / 2. - 4.),
+                                        padding: UiRect::axes(Val::Px(4.), Val::Px(2.)),
+                                        border_radius: BorderRadius::all(Val::Px(4.)),
+                                        ..default()
+                                    },
+                                    BackgroundColor(ui_bg),
+                                ))
+                                .with_child((Pickable::IGNORE, text(label, 10., color)));
+                        });
+                    }
+                    // Actor markers already show the cells. Keep the map footer clear
+                    // of the bottom-row districts, including in a 720p window.
+                    let map_hint = if s.map_message.is_empty() {
+                        "Click a district picture or name; choose an action on the right."
+                    } else {
+                        &s.map_message
+                    };
+                    map.spawn((
+                        Pickable::IGNORE,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(12.0),
+                            right: Val::Px(12.0),
+                            bottom: Val::Px(8.0),
+                            ..default()
+                        },
+                    ))
+                    .with_child((Pickable::IGNORE, text(map_hint, 13.0, ui_mint)));
+                });
+                body.spawn((
+                    PanelScroll,
+                    panel_scroll,
+                    Node {
+                        width: Val::Percent(44.0),
+                        min_height: Val::Px(0.0),
+                        overflow: Overflow::scroll_y(),
+                        padding: UiRect::all(Val::Px(14.0)),
+                        ..column()
+                    },
+                    BackgroundColor(ui_panel),
+                ))
+                .with_children(|panel| {
+                    if s.inspect {
+                        panel.spawn(text("EXPRESSED ORGANELLES", 22.0, ui_mint));
+                        let total_pages = a.organelles.len().div_ceil(4).max(1);
+                        let page = s.page.min(total_pages - 1);
+                        for id in a.organelles.iter().skip(page * 4).take(4) {
+                            let o = &c.organelles[id];
+                            let icon = organelle_icons
+                                .iter()
+                                .find(|(k, _)| k == id)
+                                .map(|(_, h)| h.clone());
+                            if let Some(icon) = icon {
+                                panel
+                                    .spawn(Node {
+                                        column_gap: Val::Px(10.0),
+                                        align_items: AlignItems::Center,
+                                        ..default()
+                                    })
+                                    .with_children(|row| {
+                                        row.spawn((
+                                            Pickable::IGNORE,
+                                            ImageNode::new(icon),
+                                            Node {
+                                                width: Val::Px(40.0),
+                                                height: Val::Px(40.0),
+                                                ..default()
+                                            },
+                                        ));
+                                        row.spawn(text(o.name.clone(), 18.0, ui_mint));
+                                    });
+                            } else {
+                                panel.spawn(text(o.name.clone(), 18.0, ui_mint));
+                            }
+                            panel.spawn(text(format!("{} {}", o.effect, o.science), 14.0, ui_ink));
+                        }
+                        panel
+                            .spawn(button(Click::Page((page + 1) % total_pages), true))
+                            .with_child(text("Next organelles", 15.0, ui_ink));
+                        panel
+                            .spawn(button(Click::Inspect, true))
+                            .with_child(text("Back to district", 15.0, ui_ink));
+                    } else if let Some(event) = g
+                        .pending_event
+                        .as_ref()
+                        .and_then(|id| c.events.iter().find(|e| e.id == *id))
+                    {
+                        panel.spawn(text(event.title.clone(), 22.0, ui_mint));
+                        let prompt = event
+                            .extra
+                            .get("prompt")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Encounter");
+                        panel.spawn(text(prompt, 16.0, ui_ink));
+                        for choice in &event.choices {
+                            let lock = turn::choice_lock(a, choice);
+                            let note = lock.map(|l| format!(" · {l}")).unwrap_or_default();
+                            let label = format!("{}{note}", choice.label);
+                            panel
+                                .spawn(button(
+                                    Click::Game(GameCommand::Choose {
+                                        id: choice.id.clone(),
+                                    }),
+                                    lock.is_none(),
+                                ))
+                                .with_child(text(label, 15.0, ui_ink));
+                        }
+                    } else {
+                        let loc = &c.locations[&a.location];
+                        panel.spawn(text(loc.name.clone(), 22.0, ui_mint));
+                        panel.spawn(text(loc.blurb.clone(), 15.0, ui_ink));
+                        let available = actions::list(c, g, seat, &a.location);
+                        let pages = available.len().div_ceil(5).max(1);
+                        let page = s.page.min(pages - 1);
+                        for action in available.iter().skip(page * 5).take(5) {
+                            let reason = action
+                                .reason
+                                .as_ref()
+                                .map(|r| format!(" · {r}"))
+                                .unwrap_or_default();
+                            let label = format!(
+                                "{}\n{} ATP · {} μg C{reason}",
+                                action.label, action.atp, action.biomass
+                            );
+                            let color = if action.enabled() {
+                                ui_ink
+                            } else {
+                                Color::srgb(0.5, 0.6, 0.6)
+                            };
+                            panel
+                                .spawn(button(
+                                    Click::Game(GameCommand::Act {
+                                        id: action.id.clone(),
+                                    }),
+                                    action.enabled() && g.active == seat,
+                                ))
+                                .with_child(text(label, 15.0, color));
+                        }
+                        if pages > 1 {
+                            panel
+                                .spawn(Node {
+                                    column_gap: Val::Px(8.0),
+                                    ..default()
+                                })
+                                .with_children(|row| {
+                                    row.spawn(button(Click::Page(page.saturating_sub(1)), true))
+                                        .with_child(text("←", 18.0, ui_ink));
+                                    let page_label = format!("{} / {pages}", page + 1);
+                                    row.spawn(text(page_label, 16.0, ui_ink));
+                                    let next = Click::Page((page + 1).min(pages - 1));
+                                    row.spawn(button(next, true))
+                                        .with_child(text("→", 18.0, ui_ink));
+                                });
+                        }
+                        if a.location == "home" {
+                            panel
+                                .spawn(Node {
+                                    flex_wrap: FlexWrap::Wrap,
+                                    column_gap: Val::Px(6.0),
+                                    row_gap: Val::Px(6.0),
+                                    ..default()
+                                })
+                                .with_children(|row| {
+                                    let home_buttons = [
+                                        (Click::Pattern, "Pattern"),
+                                        (Click::Pigment, "Pigment"),
+                                        (Click::Rename, "Rename"),
+                                        (Click::Inspect, "Organelles"),
+                                    ];
+                                    for (click, label) in home_buttons {
+                                        row.spawn(button(click, g.active == seat))
+                                            .with_child(text(label, 14.0, ui_ink));
+                                    }
+                                });
+                        }
+                    }
+                    panel
+                        .spawn(button(
+                            Click::Game(GameCommand::EndTurn),
+                            g.pending_event.is_none() && g.active == seat,
+                        ))
+                        .with_child(text("End cycle · Space →", 20.0, ui_mint));
                 });
             });
-            root.spawn(text("Click a district on the map, then choose an action in its panel. Spend ATP to travel and act; earn biomass through work. Feed and rest before ending a cycle (Space), when your rival takes its turn. Accepted actions autosave; Continue (F9) restores your game.",16.0,ui_ink));
-            root.spawn((Node{padding:UiRect::all(Val::Px(16.0)),flex_shrink:0.0,..column()},BackgroundColor(ui_panel))).with_children(|brief|{
-                let scenario=&c.scenarios[&c.scenario_order[s.scenario]];
-                brief.spawn(text(format!("YOUR GOAL · {}",scenario.name),18.0,ui_mint));
-                brief.spawn(text("Complete every objective before the rival cell and before the final cycle. Click a district, then choose an action in its panel. Scroll or use Page Up / Page Down for more.",15.0,ui_ink));
-                for q in &scenario.quests {brief.spawn(text(format!("○ {}",q.label),15.0,ui_ink));}
-            });
-            return;
-        }
-        root.spawn(text(format!("CYCLE {} / {} · {} → {} | {} · {}",g.turn,c.scenarios[&g.scenario_id].turn_limit,c.weather[&g.weather].name,c.weather[&g.forecast].name,a.name,a.phase),18.0,ui_ink));root.spawn(text(format!("ATP {} / {}     Biomass {} μg C     Nutrition {:.0}%     Stress {:.0}%     Size {:.1}%     Genes T{}",a.atp,a.atp_max,a.biomass,a.nutrition,a.stress,a.size,a.transcription),20.0,ui_mint));
-        if g.status!="playing"{root.spawn(text(format!("{} · {}",g.status.to_uppercase(),g.winner.map(|i|format!("{} completed the checklist",g.actors[i].name)).unwrap_or("The biofilm exhausted its nutrients".into())),25.0,ui_mint));}else if g.active!=seat{root.spawn(text("Waiting for the other cell's turn…",18.0,ui_ink));}
-        root.spawn(Node{width:Val::Percent(100.0),flex_grow:1.0,flex_basis:Val::Px(0.0),min_height:Val::Px(360.0),column_gap:Val::Px(18.0),..default()}).with_children(|body|{
-            body.spawn((Node{width:Val::Percent(56.0),height:Val::Percent(100.0),position_type:PositionType::Relative,..default()},BackgroundColor(ui_panel))).with_children(|map|{
-                map.spawn((Pickable::IGNORE,ImageNode::new(city_image.clone().expect("playing city")),Node{position_type:PositionType::Absolute,width:Val::Percent(100.0),height:Val::Percent(100.0),..default()}));
-                for i in 0..12 {
-                    map.spawn((Pickable::IGNORE,city::Bubble(i as f32),UiTransform::default(),Node{position_type:PositionType::Absolute,left:Val::Percent(4.+((i*37)%90) as f32),top:Val::Percent(24.+((i*19)%60) as f32),width:Val::Px(4.+(i%4) as f32*2.),height:Val::Px(4.+(i%4) as f32*2.),border:UiRect::all(Val::Px(1.)),border_radius:BorderRadius::MAX,..default()},BorderColor::all(Color::srgba(0.4,0.8,0.7,0.25))));
-                }
-                map.spawn((Pickable::IGNORE,Node{position_type:PositionType::Absolute,left:Val::Px(12.0),top:Val::Px(10.0),..default()})).with_child((Pickable::IGNORE,text("THE BIOFILM METROPOLIS",18.0,ui_mint)));
-                for id in &c.location_order {
-                    let l = &c.locations[id];
-                    let p = city::position(id,c);
-                    let landmark = city::destination(id,c);
-                    let cost = rules::travel_cost(c,a,id).unwrap_or(0);
-                    // The illustration is a real input surface, not just decoration.
-                    // Rejected travel still explains the authoritative reason.
-                    map.spawn(button(Click::Game(GameCommand::Travel{location:id.clone()}),true))
-                        .insert((city::Landmark,Node{position_type:PositionType::Absolute,left:Val::Percent(landmark.x-7.),top:Val::Percent(landmark.y-5.),width:Val::Percent(14.),height:Val::Percent(10.),border:UiRect::all(Val::Px(2.)),border_radius:BorderRadius::MAX,..default()},BackgroundColor(Color::NONE),BorderColor::all(Color::NONE)));
-                    map.spawn(button(Click::Game(GameCommand::Travel{location:id.clone()}),true))
-                        .insert((Node{position_type:PositionType::Absolute,left:Val::Percent(p.x),top:Val::Percent(p.y),padding:UiRect::all(Val::Px(8.0)),width:Val::Percent(23.0),border_radius:BorderRadius::all(Val::Px(8.0)),..default()},BackgroundColor(if a.location==*id{Color::srgba(0.10,0.29,0.27,0.94)}else{Color::srgba(0.04,0.12,0.16,0.88)})))
-                        .with_child(text(format!("{}{}\n{}",if a.location==*id{"◉ "}else{""},l.short,if a.location==*id{"You are here".into()}else if cost>a.atp{format!("Needs {cost} ATP · have {}",a.atp)}else{format!("{cost} ATP")}),14.0,if a.location==*id{ui_mint}else{ui_ink}));
-                }
-                for (actor,handle,label,color) in [(seat,portrait.clone(),"YOU",ui_mint),(1-seat,rival.clone(),"RIVAL",Color::srgb(1.,0.66,0.48))] {
-                    map.spawn((Pickable::IGNORE,city::CellMarker(actor),UiTransform::default(),Node{position_type:PositionType::Absolute,width:Val::Percent(100.),height:Val::Percent(100.),..default()})).with_children(|marker|{
-                        marker.spawn((Pickable::IGNORE,CellPulse,UiTransform::default(),ImageNode::new(handle),Node{position_type:PositionType::Absolute,left:Val::Px(-24.),top:Val::Px(-24.),width:Val::Px(48.),height:Val::Px(48.),..default()}));
-                        marker.spawn((Pickable::IGNORE,Node{position_type:PositionType::Absolute,left:Val::Px(-21.),top:Val::Px(20.),padding:UiRect::axes(Val::Px(4.),Val::Px(2.)),border_radius:BorderRadius::all(Val::Px(4.)),..default()},BackgroundColor(ui_bg))).with_child((Pickable::IGNORE,text(label,10.,color)));
+            root.spawn(Node {
+                column_gap: Val::Px(24.0),
+                flex_shrink: 0.0,
+                ..default()
+            })
+            .with_children(|bottom| {
+                bottom
+                    .spawn(Node {
+                        width: Val::Percent(56.0),
+                        ..column()
+                    })
+                    .with_children(|goals| {
+                        goals.spawn(text("ONTOGENETIC QUEST CHECKLIST", 15.0, ui_mint));
+                        for q in &c.scenarios[&g.scenario_id].quests {
+                            let mark = if a.done.contains(&q.id) { "✓" } else { "○" };
+                            let v = rules::quest_value(c, a, q);
+                            let line = format!("{mark} {} [{v:.0} / {:.0}]", q.label, q.target);
+                            goals.spawn(text(line, 14.0, ui_ink));
+                        }
                     });
-                }
-                // Actor markers already show the cells. Keep the map footer clear
-                // of the bottom-row districts, including in a 720p window.
-                map.spawn((Pickable::IGNORE,Node{position_type:PositionType::Absolute,left:Val::Px(12.0),right:Val::Px(12.0),bottom:Val::Px(8.0),..default()})).with_child((Pickable::IGNORE,text(if s.map_message.is_empty(){"Click a district picture or name; choose an action on the right."}else{&s.map_message},13.0,ui_mint)));
-            });
-            body.spawn((PanelScroll,panel_scroll,Node{width:Val::Percent(44.0),min_height:Val::Px(0.0),overflow:Overflow::scroll_y(),padding:UiRect::all(Val::Px(14.0)),..column()},BackgroundColor(ui_panel))).with_children(|panel|{
-                if s.inspect{panel.spawn(text("EXPRESSED ORGANELLES",22.0,ui_mint));let page=s.page.min(a.organelles.len().div_ceil(4).saturating_sub(1));for id in a.organelles.iter().skip(page*4).take(4){let o=&c.organelles[id];panel.spawn(text(o.name.clone(),18.0,ui_mint));panel.spawn(text(format!("{} {}",o.effect,o.science),14.0,ui_ink));}panel.spawn(button(Click::Page((page+1)%a.organelles.len().div_ceil(4).max(1)),true)).with_child(text("Next organelles",15.0,ui_ink));panel.spawn(button(Click::Inspect,true)).with_child(text("Back to district",15.0,ui_ink));
-                }else if let Some(event)=g.pending_event.as_ref().and_then(|id|c.events.iter().find(|e|e.id==*id)){
-                    panel.spawn(text(event.title.clone(),22.0,ui_mint));panel.spawn(text(event.extra.get("prompt").and_then(|v|v.as_str()).unwrap_or("Encounter"),16.0,ui_ink));for choice in &event.choices{let lock=turn::choice_lock(a,choice);panel.spawn(button(Click::Game(GameCommand::Choose{id:choice.id.clone()}),lock.is_none())).with_child(text(format!("{}{}",choice.label,lock.map(|l|format!(" · {l}")).unwrap_or_default()),15.0,ui_ink));}
-                }else{
-                    panel.spawn(text(c.locations[&a.location].name.clone(),22.0,ui_mint));panel.spawn(text(c.locations[&a.location].blurb.clone(),15.0,ui_ink));let available=actions::list(c,g,seat,&a.location);let pages=available.len().div_ceil(5).max(1);let page=s.page.min(pages-1);
-                    for action in available.iter().skip(page*5).take(5){panel.spawn(button(Click::Game(GameCommand::Act{id:action.id.clone()}),action.enabled()&&g.active==seat)).with_child(text(format!("{}\n{} ATP · {} μg C{}",action.label,action.atp,action.biomass,action.reason.as_ref().map(|r|format!(" · {r}")).unwrap_or_default()),15.0,if action.enabled(){ui_ink}else{Color::srgb(0.5,0.6,0.6)}));}
-                    if pages>1{panel.spawn(Node{column_gap:Val::Px(8.0),..default()}).with_children(|row|{row.spawn(button(Click::Page(page.saturating_sub(1)),true)).with_child(text("←",18.0,ui_ink));row.spawn(text(format!("{} / {pages}",page+1),16.0,ui_ink));row.spawn(button(Click::Page((page+1).min(pages-1)),true)).with_child(text("→",18.0,ui_ink));});}
-                    if a.location=="home"{panel.spawn(Node{flex_wrap:FlexWrap::Wrap,column_gap:Val::Px(6.0),row_gap:Val::Px(6.0),..default()}).with_children(|row|{for(click,label)in[(Click::Pattern,"Pattern"),(Click::Pigment,"Pigment"),(Click::Rename,"Rename"),(Click::Inspect,"Organelles")]{row.spawn(button(click,g.active==seat)).with_child(text(label,14.0,ui_ink));}});}
-                }
-                panel.spawn(button(Click::Game(GameCommand::EndTurn),g.pending_event.is_none()&&g.active==seat)).with_child(text("End cycle · Space →",20.0,ui_mint));
+                bottom
+                    .spawn(Node {
+                        width: Val::Percent(44.0),
+                        ..column()
+                    })
+                    .with_children(|log| {
+                        let rival_actor = &g.actors[1 - seat];
+                        let rival_line = format!(
+                            "RIVAL: {} · {} goals · {}",
+                            rival_actor.name,
+                            rival_actor.done.len(),
+                            rival_actor.location
+                        );
+                        log.spawn(text(rival_line, 15.0, ui_mint));
+                        for line in g.log.iter().rev().take(4) {
+                            log.spawn(text(line, 13.0, ui_ink));
+                        }
+                    });
             });
         });
-        root.spawn(Node{column_gap:Val::Px(24.0),flex_shrink:0.0,..default()}).with_children(|bottom|{
-            bottom.spawn(Node{width:Val::Percent(56.0),..column()}).with_children(|goals|{goals.spawn(text("ONTOGENETIC QUEST CHECKLIST",15.0,ui_mint));for q in &c.scenarios[&g.scenario_id].quests{goals.spawn(text(format!("{} {} [{:.0} / {:.0}]",if a.done.contains(&q.id){"✓"}else{"○"},q.label,rules::quest_value(c,a,q),q.target),14.0,ui_ink));}});
-            bottom.spawn(Node{width:Val::Percent(44.0),..column()}).with_children(|log|{log.spawn(text(format!("RIVAL: {} · {} goals · {}",g.actors[1-seat].name,g.actors[1-seat].done.len(),g.actors[1-seat].location),15.0,ui_mint));for line in g.log.iter().rev().take(4){log.spawn(text(line,13.0,ui_ink));}});
-        });
-    });
 }
 fn animate(
     time: Res<Time>,
@@ -1200,6 +1837,7 @@ mod tests {
             network: None,
             local: local::Queue::default(),
             menu: true,
+            started: false,
             dirty: true,
             specimen: 0,
             scenario: 0,
@@ -1219,6 +1857,7 @@ mod tests {
         .init_resource::<Assets<Image>>()
         .init_resource::<portrait::Cache>()
         .init_resource::<city::Artwork>()
+        .init_resource::<art::Icons>()
         .init_resource::<ButtonInput<KeyCode>>()
         .add_systems(Update, (render, scroll_screen).chain())
         .add_observer(interact);
@@ -1400,6 +2039,7 @@ mod tests {
             network: None,
             local: queue.clone(),
             menu: false,
+            started: true,
             dirty: false,
             specimen: 0,
             scenario: 0,
@@ -1476,6 +2116,7 @@ mod tests {
             network: None,
             local: local::Queue::default(),
             menu: false,
+            started: true,
             dirty: false,
             specimen: 0,
             scenario: 0,
@@ -1554,6 +2195,7 @@ mod tests {
             network: None,
             local: local::Queue::default(),
             menu: false,
+            started: true,
             dirty: false,
             specimen: 0,
             scenario: 0,
@@ -1589,6 +2231,392 @@ mod tests {
         assert!(session.dirty, "closing the name editor must redraw it");
     }
 
+    fn local(runtime: Runtime, save: PathBuf) -> Session {
+        Session {
+            runtime,
+            network: None,
+            local: local::Queue::default(),
+            menu: false,
+            started: true,
+            dirty: false,
+            specimen: 0,
+            scenario: 0,
+            difficulty: 1,
+            seed: 7,
+            page: 0,
+            message: String::new(),
+            map_message: String::new(),
+            save,
+            clock: FixedStep::from_hz(30.0),
+            visual_phase: 0.0,
+            smoke_until: None,
+            name_edit: None,
+            inspect: false,
+        }
+    }
+
+    fn save_blocking(s: &mut Session) -> Result<(), String> {
+        save(s);
+        match s.local.finish() {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err(s.message.clone()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("cytoville-main-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn new_game(content: Content) -> Runtime {
+        Runtime::new(content, "euglena", "fresh-daughter", "standard", 7, false).unwrap()
+    }
+
+    /// A save carries its own content. Continuing one made with a smaller content package must
+    /// not leave the menu's specimen and scenario choices pointing past its lists (the menu and
+    /// "Begin life" index them: Escape after Continue panicked).
+    #[test]
+    fn continuing_a_save_with_fewer_specimens_keeps_the_menu_in_range() {
+        let mut small = Content::builtin();
+        let last = small.specimen_order.pop().unwrap();
+        small.specimens.remove(&last);
+        for organelle in small.organelles.values_mut() {
+            organelle.only.retain(|s| *s != last);
+        }
+        let last = small.scenario_order.pop().unwrap();
+        small.scenarios.remove(&last);
+        small.validate().unwrap();
+        let dir = scratch("menu");
+        let mut s = local(new_game(small), dir.join("save.json"));
+        save_blocking(&mut s).unwrap();
+        let builtin = Content::builtin();
+        s.runtime = new_game(builtin.clone());
+        s.specimen = builtin.specimen_order.len() - 1;
+        s.scenario = builtin.scenario_order.len() - 1;
+        load(&mut s).unwrap();
+        let c = &s.runtime.content;
+        // what the menu draws and what "Begin life" starts
+        assert!(c.specimens.contains_key(&c.specimen_order[s.specimen]));
+        assert!(c.scenarios.contains_key(&c.scenario_order[s.scenario]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The loader refuses saves over MAX_SAVE_BYTES; the autosave must not replace a good save with one
+    /// the game itself will refuse to load (a large content package, a long trace).
+    #[test]
+    fn a_game_too_large_to_load_never_replaces_the_last_save() {
+        let dir = scratch("large");
+        let mut s = local(new_game(Content::builtin()), dir.join("save.json"));
+        save_blocking(&mut s).unwrap();
+        let mut big = Content::builtin();
+        big.specimens.get_mut("euglena").unwrap().blurb =
+            "x".repeat(local::MAX_SAVE_BYTES + (1 << 20));
+        big.validate().unwrap();
+        s.runtime = new_game(big);
+        let result = save_blocking(&mut s);
+        load(&mut s).expect("the last save still loads");
+        assert!(s.runtime.content.specimens["euglena"].blurb.len() < 1024);
+        assert!(result.is_err(), "an unloadable save was written");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The resume ticket holds the seat's secret key. `mode(0o600)` applies only when the file is
+    /// created, so an existing world-readable ticket stayed world-readable.
+    #[cfg(unix)]
+    #[test]
+    fn the_resume_ticket_is_private_even_when_the_file_already_existed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("ticket");
+        let path = dir.join("connection.json");
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let req = serde_json::json!({"key": "secret"});
+        let ticket = serde_json::json!({"server": "tls://example:4280", "request": req});
+        save_ticket(path.to_str().unwrap(), &ticket).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "ticket mode {:o}", mode & 0o777);
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written, ticket);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A new ticket replaces the old one whole (written beside it, then renamed over it): a
+    /// reader that opened the old ticket, or a crash part way through, never sees a truncated or
+    /// mixed ticket, which would leave the seat impossible to resume.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_resume_ticket_replaces_the_old_one_whole() {
+        use std::io::Read;
+        let dir = scratch("ticket-swap");
+        let path = dir.join("connection.json");
+        let old = serde_json::json!({"server": "127.0.0.1:4280", "request": {"key": "old-key"}});
+        save_ticket(path.to_str().unwrap(), &old).unwrap();
+        let mut reader = std::fs::File::open(&path).unwrap();
+        let new = serde_json::json!({"server": "127.0.0.1:4280", "request": {"key": "new"}});
+        save_ticket(path.to_str().unwrap(), &new).unwrap();
+        let mut seen = String::new();
+        reader.read_to_string(&mut seen).unwrap();
+        assert_eq!(seen, old.to_string(), "the ticket was rewritten in place");
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written, new);
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(left.len(), 1, "temporary file left behind: {left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Bytes this process has read so far (all threads), from `/proc/self/io`.
+    #[cfg(target_os = "linux")]
+    fn bytes_read() -> u64 {
+        std::fs::read_to_string("/proc/self/io")
+            .unwrap()
+            .lines()
+            .find_map(|l| l.strip_prefix("rchar:"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    /// The save and the settings files have size limits (32 MiB, 16 KiB); a file over the limit
+    /// is refused after reading at most the limit, not after reading all of it into memory.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_oversized_save_or_settings_file_is_refused_without_reading_it_whole() {
+        let dir = scratch("oversized");
+        let big = 512u64 << 20; // sparse: takes no disk space
+        let save_path = dir.join("save.json");
+        let settings_path = dir.join("settings.json");
+        let sidecar_path = settings::art_pack_path(&settings_path);
+        for path in [&save_path, &settings_path, &sidecar_path] {
+            std::fs::File::create(path).unwrap().set_len(big).unwrap();
+        }
+        let mut s = local(new_game(Content::builtin()), save_path);
+        let before = bytes_read();
+        assert!(load(&mut s).is_err());
+        let loaded = settings::Settings::load(settings_path);
+        let read = bytes_read() - before;
+        assert_eq!(loaded.preferences.art_pack, None);
+        let ok = read < 64 << 20;
+        let mib = read >> 20;
+        assert!(ok, "read {mib} MiB to refuse three oversized files");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The runtime lets a game grow to MAX_TRACE_EVENTS trace events; such a game must still
+    /// save and continue (at 8 MiB the save refused it from about 41 000 events on).
+    #[test]
+    fn a_game_with_a_full_trace_still_saves_and_continues() {
+        let dir = scratch("full-trace");
+        let mut rt = new_game(Content::builtin());
+        rt.dispatch(0, &GameCommand::EndTurn).unwrap();
+        let mut v = serde_json::to_value(&rt).unwrap();
+        let full = cytoville_runtime::MAX_TRACE_EVENTS as u64;
+        {
+            let trace = &mut v["trace"];
+            let trope = trace["tropes"].as_array().unwrap().last().unwrap().clone();
+            let event = trace["events"].as_array().unwrap().last().unwrap().clone();
+            let have = trace["events"].as_array().unwrap().len() as u64;
+            for id in have + 1..=full {
+                let mut t = trope.clone();
+                t["id"] = serde_json::json!(id);
+                trace["tropes"].as_array_mut().unwrap().push(t);
+                let mut e = event.clone();
+                e["id"] = serde_json::json!(id);
+                e["trope"] = serde_json::json!(id);
+                e["caused_by"] = serde_json::json!([id - 1]);
+                trace["events"].as_array_mut().unwrap().push(e);
+            }
+        }
+        let grown: Runtime = serde_json::from_value(v).unwrap();
+        grown.validate().unwrap();
+        let mut s = local(grown, dir.join("save.json"));
+        assert_eq!(save_blocking(&mut s), Ok(()), "a full game must save");
+        s.runtime = new_game(Content::builtin());
+        assert_eq!(load(&mut s), Ok(()), "and continue");
+        assert_eq!(s.runtime.trace.events.len() as u64, full);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `--package`, `--resume-file` and a package without the starting specimen or scenario
+    /// end the game with a message, not a panic and a backtrace.
+    #[test]
+    fn a_bad_package_or_resume_file_is_a_message_not_a_crash() {
+        let dir = scratch("startup");
+        let file = |name: &str, text: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            path.to_str().unwrap().to_string()
+        };
+        let missing = dir.join("missing.json");
+        let outcome = |f: &dyn Fn() -> Result<(), String>| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(Ok(()))
+        };
+        for path in [
+            missing.to_str().unwrap().to_string(),
+            file("junk.json", "not json"),
+            file("other.json", "{}"),
+        ] {
+            let result = outcome(&|| load_package(&path).map(|_| ()));
+            assert!(result.is_err(), "package {path}: no message");
+        }
+        for (name, text) in [
+            ("none.json", "[]"),
+            ("no-server.json", r#"{"request": {"op": "resume"}}"#),
+            ("number.json", r#"{"server": 4280, "request": {}}"#),
+        ] {
+            let path = file(name, text);
+            let result = outcome(&|| read_resume_ticket(&path).map(|_| ()));
+            assert!(result.is_err(), "resume file {name}: no message");
+        }
+        let missing = missing.to_str().unwrap().to_string();
+        let res = outcome(&|| read_resume_ticket(&missing).map(|_| ()));
+        assert!(res.is_err());
+        let good = file(
+            "good.json",
+            r#"{"server": "127.0.0.1:4280", "request": {"op": "resume", "key": "k"}}"#,
+        );
+        let (server, request) = read_resume_ticket(&good).unwrap();
+        assert_eq!(
+            (server.as_str(), &request["op"]),
+            ("127.0.0.1:4280", &serde_json::json!("resume"))
+        );
+        let mut no_start = Content::builtin();
+        no_start.scenario_order.retain(|s| s != "fresh-daughter");
+        no_start.scenarios.remove("fresh-daughter");
+        let result = outcome(&|| start_game(no_start.clone(), 1, 7).map(|_| ()));
+        assert!(
+            result.is_err(),
+            "a package without the starting scenario: no message"
+        );
+        assert!(start_game(Content::builtin(), 1, 7).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// On the title screen the runtime is the unstarted game made at launch: F5 there must not
+    /// write it over the save that Continue would load.
+    #[test]
+    fn f5_on_the_title_screen_keeps_the_save() {
+        let dir = scratch("title-f5");
+        let path = dir.join("save.json");
+        std::fs::write(&path, b"earlier game").unwrap();
+        let mut s = local(new_game(Content::builtin()), path.clone());
+        s.menu = true;
+        s.started = false;
+        let mut app = App::new();
+        app.insert_resource(s)
+            .insert_resource(settings::Settings::default())
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<bevy::input::keyboard::KeyboardInput>()
+            .add_systems(Update, keyboard);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::F5);
+        app.update();
+        assert!(!app.world().resource::<Session>().local.is_some());
+        assert_eq!(std::fs::read(&path).unwrap(), b"earlier game");
+        // In a game the key still saves.
+        app.world_mut().resource_mut::<Session>().menu = false;
+        app.world_mut().resource_mut::<Session>().started = true;
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::F5);
+        app.update();
+        let queued = app.world().resource::<Session>().local.finish().unwrap();
+        assert!(queued.is_some());
+        assert_ne!(std::fs::read(&path).unwrap(), b"earlier game");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Second review, 28 Nov. Escape on the title screen showed the unstarted launch game; F5 or
+    /// any accepted command (autosave) then wrote it over the save that Continue would load.
+    #[test]
+    fn escape_on_the_title_screen_keeps_the_save() {
+        let dir = scratch("title-escape");
+        let path = dir.join("save.json");
+        std::fs::write(&path, b"earlier game").unwrap();
+        let mut s = local(new_game(Content::builtin()), path.clone());
+        s.menu = true;
+        s.started = false;
+        let mut app = App::new();
+        app.insert_resource(s)
+            .insert_resource(settings::Settings::default())
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<bevy::input::keyboard::KeyboardInput>()
+            .add_systems(Update, keyboard);
+        for key in [KeyCode::Escape, KeyCode::F5, KeyCode::Space] {
+            {
+                let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                keys.reset_all();
+                keys.press(key);
+            }
+            app.update();
+            assert!(!app.world().resource::<Session>().local.is_some());
+            let still_menu = app.world().resource::<Session>().menu;
+            assert!(still_menu, "{key:?} left the title screen");
+            let saved = std::fs::read(&path).unwrap();
+            assert_eq!(saved, b"earlier game", "{key:?} replaced the save");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Second review, 28 Nov: in the menu of a game already begun, F5 saves that game (as before
+    /// this patch); only the title screen's unstarted game is kept from the save.
+    #[test]
+    fn f5_in_the_menu_of_a_begun_game_saves() {
+        let dir = scratch("menu-f5");
+        let path = dir.join("save.json");
+        std::fs::write(&path, b"earlier game").unwrap();
+        let mut s = local(new_game(Content::builtin()), path.clone());
+        s.menu = true;
+        let mut app = App::new();
+        app.insert_resource(s)
+            .insert_resource(settings::Settings::default())
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<bevy::input::keyboard::KeyboardInput>()
+            .add_systems(Update, keyboard);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::F5);
+        app.update();
+        let queued = app.world().resource::<Session>().local.finish().unwrap();
+        assert!(queued.is_some());
+        assert_ne!(std::fs::read(&path).unwrap(), b"earlier game");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Save, then Continue in a fresh session: the same game comes back.
+    #[test]
+    fn a_saved_game_continues_where_it_was() {
+        let dir = scratch("roundtrip");
+        let mut s = local(new_game(Content::builtin()), dir.join("save.json"));
+        let mut other = new_game(Content::builtin());
+        other.game.revision += 5;
+        s.runtime.game.revision += 3;
+        save_blocking(&mut s).unwrap();
+        let expected = serde_json::to_value(&s.runtime).unwrap();
+        let mut fresh = local(other, dir.join("save.json"));
+        fresh.menu = true;
+        fresh.started = false;
+        load(&mut fresh).unwrap();
+        assert_eq!(serde_json::to_value(&fresh.runtime).unwrap(), expected);
+        assert!(!fresh.menu, "Continue leaves the menu");
+        assert!(fresh.started, "Continue marks the game started");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn network_updates_keep_native_state_when_game_is_unchanged() {
         let runtime = Runtime::new(
@@ -1620,6 +2648,7 @@ mod tests {
             }),
             local: local::Queue::default(),
             menu: false,
+            started: true,
             dirty: false,
             specimen: 0,
             scenario: 0,

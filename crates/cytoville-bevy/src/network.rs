@@ -100,8 +100,12 @@ impl Network {
         let (send, commands) = mpsc::channel::<Value>();
         let (events, receive) = mpsc::channel();
         thread::spawn(move || {
+            // Failed exchanges in a row: while the server is unreachable, the client waits
+            // longer between tries (0.5, 1, 2, 4, 8, then every 10 s) and says so once.
+            let mut failures: u32 = 0;
             loop {
-                let request = match commands.recv_timeout(Duration::from_millis(500)) {
+                let wait = Duration::from_millis((500u64 << failures.min(5)).min(10_000));
+                let request = match commands.recv_timeout(wait) {
                     Ok(r) => r,
                     Err(mpsc::RecvTimeoutError::Timeout) => json!({"op":"state"}),
                     Err(_) => break,
@@ -110,12 +114,16 @@ impl Network {
                     .and_then(|v| snapshot(v, &checked_content, &checked_id))
                 {
                     Ok(game) => {
+                        failures = 0;
                         if events.send(Ok(game)).is_err() {
                             break;
                         }
                     }
                     Err(error) => {
-                        if events.send(Err(error)).is_err() {
+                        // The first failure of a streak, and every failed command, reach the
+                        // message line; a retry of the state poll does not.
+                        let report = failures == 0 || request["op"] != "state";
+                        if report && events.send(Err(error)).is_err() {
                             break;
                         }
                         // Resume the seat, without replaying a command whose ack was lost.
@@ -126,6 +134,9 @@ impl Network {
                         {
                             let _ = events.send(Ok(state));
                             reader = new_reader;
+                            failures = 0;
+                        } else {
+                            failures = failures.saturating_add(1);
                         }
                     }
                 }
@@ -209,5 +220,40 @@ mod tests {
         let mut full = json!({"contentId": id, "runtime": runtime});
         full["runtime"]["content"]["SPECIMENS"]["euglena"]["blurb"] = json!("changed");
         assert!(snapshot(full, &runtime.content, &id).is_err());
+    }
+
+    /// While the server is down the client keeps trying to resume the seat, but says so once,
+    /// not with a new error on the message line every half second.
+    #[test]
+    fn a_lost_server_is_reported_once_while_the_client_retries() {
+        use std::io::Write as _;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let runtime = Runtime::new(
+            Content::builtin(),
+            "euglena",
+            "fresh-daughter",
+            "standard",
+            7,
+            true,
+        )
+        .unwrap();
+        let id = content_id(&runtime.content).unwrap();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            let cloned = stream.try_clone().unwrap();
+            BufReader::new(cloned).read_line(&mut line).unwrap();
+            let reply = json!({"ok": true, "data": {"seat": 0, "resumeKey": "k",
+                "data": {"contentId": id, "runtime": runtime}}});
+            writeln!(&stream, "{reply}").unwrap();
+            // Then the server goes away: this connection and the listener close.
+        });
+        let (net, _) = Network::start(address, json!({"op": "join", "session": "s"})).unwrap();
+        server.join().unwrap();
+        thread::sleep(Duration::from_secs(4));
+        let recv = net.receive.lock().unwrap();
+        let errors = recv.try_iter().filter(Result::is_err).count();
+        assert_eq!(errors, 1, "{errors} errors on the message line in 4 s");
     }
 }

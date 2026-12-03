@@ -13,6 +13,12 @@ use std::{
 
 // The outer main function keeps a clone after Bevy consumes the App. It drains
 // the slot after App::run returns, including window-close paths.
+/// The largest save `load` reads and `Job::start` writes. A game may grow to
+/// `cytoville_runtime::MAX_TRACE_EVENTS` (100 000) trace events at about 200 bytes
+/// each when saved, so a full game is about 20 MB; this leaves room for a large
+/// content package on top.
+pub const MAX_SAVE_BYTES: usize = 32 * 1024 * 1024;
+
 #[derive(Clone, Default)]
 pub struct Queue(Arc<Mutex<Option<Job>>>);
 impl Queue {
@@ -108,6 +114,10 @@ impl Job {
                 let _timing = performance::Span::new("save_serialize_ms");
                 serde_json::to_vec(&runtime).map_err(|e| e.to_string())?
             };
+            // Never replace the last save with one that `load` would refuse.
+            if bytes.len() > MAX_SAVE_BYTES {
+                return Err("This game is too large to save; the last save is kept".into());
+            }
             let staged = {
                 let _timing = performance::Span::new("save_write_ms");
                 stage_checkpoint(&path, &bytes)
