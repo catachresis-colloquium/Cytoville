@@ -7,6 +7,8 @@
 name: Proven Tests and Benches
 
 on:
+  merge_group:
+    types: [checks_requested]
   pull_request:
   push:
     branches: [main, master]
@@ -29,7 +31,7 @@ jobs:
       NICKEL_SHA256: '9cba4dd65ae9915ec61f73033aafcff307a377665a83fd8f530df086763318cb'
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           submodules: recursive
@@ -45,7 +47,7 @@ jobs:
           git -C "$RUNNER_TEMP/standards" checkout -q FETCH_HEAD
 
       - name: Set up Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        uses: oven-sh/setup-bun@v2.2.0
       - name: Install verified Nickel 1.18.0 (K9 L2 semantics)
         run: |
           set -euo pipefail
@@ -59,13 +61,8 @@ jobs:
       - name: Install verified Zig 0.16.0 (matching mise.lock)
         run: |
           set -euo pipefail
-          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
-            https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz \
-            --output "$RUNNER_TEMP/zig.tar.xz"
-          echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  $RUNNER_TEMP/zig.tar.xz" | sha256sum --check --strict
-          mkdir -p "$RUNNER_TEMP/zig"
-          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
-          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+          bash tests/workflows/ci_native_download_test.sh
+          bash scripts/install-ci-native.sh --zig-only
 
       - name: Install verified Just 1.56.0 (matching mise.lock)
         run: |
@@ -81,7 +78,7 @@ jobs:
 
       - name: Cache pinned ijson-jcs and panic-attack binaries
         id: cache-ijson
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@v6.1.0
         with:
           path: |
             ~/.cargo/bin/ijson-jcs

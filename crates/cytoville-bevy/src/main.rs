@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+use bevy::input::mouse::{MouseScrollPixelsPerLine, MouseScrollUnit};
 use bevy::picking::Pickable;
+use bevy::picking::events::PointerScroll;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui::Pressed;
-use bevy::ui_widgets::{Activate, Button};
+use bevy::ui_widgets::{Activate, Button, ScrollArea};
 use cytoville_bevy::network;
 use cytoville_core::{Command as GameCommand, Content, actions, rules, turn};
 use cytoville_runtime::Runtime;
@@ -11,6 +13,7 @@ use enaction_time::FixedStep;
 use std::{path::PathBuf, time::Instant};
 mod art;
 mod city;
+mod local;
 mod performance;
 mod portrait;
 mod settings;
@@ -25,6 +28,7 @@ static FONT: std::sync::OnceLock<Handle<Font>> = std::sync::OnceLock::new();
 struct Session {
     runtime: Runtime,
     network: Option<network::Network>,
+    local: local::Queue,
     menu: bool,
     /// A game was begun or loaded: false on the title screen at launch, whose runtime is unstarted.
     started: bool,
@@ -43,8 +47,25 @@ struct Session {
     name_edit: Option<String>,
     inspect: bool,
 }
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    Selection,
+    Game,
+    Settings(settings::Tab),
+}
 #[derive(Component)]
-struct Screen;
+#[require(ScrollPosition)]
+struct PanelScroll;
+type ScrollContainers<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        Option<&'static Screen>,
+        Has<PanelScroll>,
+        &'static ScrollPosition,
+    ),
+>;
 #[derive(Component)]
 struct CellPulse;
 #[derive(Component)]
@@ -106,6 +127,7 @@ fn button(action: Click, enabled: bool) -> impl Bundle {
         Node {
             padding: UiRect::axes(Val::Px(12.0), Val::Px(9.0)),
             border: UiRect::all(Val::Px(1.0)),
+            flex_shrink: 0.0,
             ..default()
         },
         BackgroundColor(if enabled {
@@ -203,6 +225,7 @@ fn main() {
             .configure_rival(user_settings.preferences.rival.clone())
             .expect("valid saved AI configuration");
     }
+    let local_work = local::Queue::default();
     let mut app = App::new();
     let plugins = DefaultPlugins.set(WindowPlugin {
         primary_window: Some(Window {
@@ -232,6 +255,7 @@ fn main() {
         .insert_resource(Session {
             runtime,
             network,
+            local: local_work.clone(),
             menu,
             started: !menu,
             dirty: true,
@@ -266,15 +290,18 @@ fn main() {
             frames: 0,
         })
         .add_observer(interact)
+        .add_observer(scroll_panel)
         .add_systems(
             Update,
             (
                 art_watch,
+                local_updates,
                 keyboard,
                 network_updates,
                 settings::apply,
                 settings::poll_research,
                 render,
+                scroll_screen,
                 animate,
                 city::animate,
                 button_feedback,
@@ -299,10 +326,20 @@ fn main() {
     app.add_systems(Last, performance::exit_requested);
     app.run();
     performance::finished();
+    // The window may close while a save is pending; finish that one request
+    // before allowing a normal process exit. No detached checkpoint writers.
+    let shutdown = {
+        let _timing = performance::Span::new("local_shutdown_drain_ms");
+        local_work.finish()
+    };
     if let Some(path) = profile
         && let Err(error) = performance::write(&path)
     {
         eprintln!("Cannot write performance receipt: {error}");
+        std::process::exit(1);
+    }
+    if let Err(error) = shutdown {
+        eprintln!("Pending local operation failed during shutdown: {error}");
         std::process::exit(1);
     }
 }
@@ -348,27 +385,53 @@ fn save_ticket(path: &str, ticket: &serde_json::Value) -> std::io::Result<()> {
 /// (100 000) trace events at about 200 bytes each when saved, so a full game is about 20 MB;
 /// this leaves room for a large content package on top.
 const MAX_SAVE_BYTES: usize = 32 * 1024 * 1024;
-fn save(s: &Session) -> Result<(), String> {
+fn start_local(s: &mut Session, command: Option<GameCommand>) -> Result<(), String> {
     if s.network.is_some() {
         return Err("The multiplayer server owns this session".into());
     }
-    let bytes = {
-        let _timing = performance::Span::new("save_serialize_ms");
-        serde_json::to_vec(&s.runtime).map_err(|e| e.to_string())?
-    };
-    // Never replace the last save with one that `load` would refuse.
-    if bytes.len() > MAX_SAVE_BYTES {
-        return Err("This game is too large to save; the last save is kept".into());
+    if s.local.is_some() {
+        return Err("Finishing the previous action and saving your progress…".into());
     }
-    // Flushed to disk before it replaces the last save (a power cut must not leave an empty one).
-    let temp = {
-        let _timing = performance::Span::new("save_write_ms");
-        settings::write_temporary(&s.save, &bytes, false).map_err(|e| e.to_string())?
-    };
-    let _timing = performance::Span::new("save_replace_ms");
-    settings::replace_with(&temp, &s.save).map_err(|e| e.to_string())
+    let _timing = performance::Span::new("local_submit_ms");
+    s.local.start(s.runtime.clone(), s.save.clone(), command)?;
+    Ok(())
+}
+fn local_updates(mut s: ResMut<Session>) {
+    match s.local.poll() {
+        Ok(Some(done)) => {
+            s.dirty = true;
+            s.runtime = done.runtime;
+            s.message = if done.manual_save {
+                "Saved".into()
+            } else {
+                String::new()
+            };
+            if done.travelled {
+                let id = &s.runtime.game.actors[0].location;
+                s.map_message = format!(
+                    "Now at {}. Choose an action on the right →",
+                    s.runtime.content.locations[id].name
+                );
+            }
+        }
+        Err(error) => {
+            s.dirty = true;
+            s.map_message.clear();
+            s.message = error;
+        }
+        Ok(None) => {}
+    }
+}
+fn save(s: &mut Session) {
+    s.message = start_local(s, None)
+        .map(|_| "Saving your progress…".into())
+        .unwrap_or_else(|e| e);
+    s.dirty = true;
 }
 fn load(s: &mut Session) -> Result<(), String> {
+    if s.local.is_some() {
+        return Err("Finish saving before loading another game.".into());
+    }
     // An oversized save is refused after reading at most the limit, not all of it.
     let bytes = settings::read_capped(&s.save, MAX_SAVE_BYTES as u64).map_err(|e| {
         if e.kind() == std::io::ErrorKind::FileTooLarge {
@@ -393,17 +456,16 @@ fn load(s: &mut Session) -> Result<(), String> {
     Ok(())
 }
 fn command(s: &mut Session, cmd: GameCommand) {
-    let _timing = performance::Span::new("command_and_autosave_ms");
     let result = if let Some(net) = &s.network {
+        let _timing = performance::Span::new("command_and_autosave_ms");
         net.command(s.runtime.game.revision, &cmd)
     } else {
-        let _timing = performance::Span::new("local_dispatch_ms");
-        s.runtime.dispatch(0, &cmd)
+        start_local(s, Some(cmd))
     };
     s.message = match result {
         Ok(()) => {
             if s.network.is_none() {
-                save(s).err().unwrap_or_default()
+                "Updating your cell and saving progress…".into()
             } else {
                 String::new()
             }
@@ -422,6 +484,23 @@ fn interact(
         return;
     };
     if !enabled.0 {
+        return;
+    }
+    if s.local.is_some()
+        && matches!(
+            click,
+            Click::Start
+                | Click::Continue
+                | Click::Menu
+                | Click::Save
+                | Click::Game(_)
+                | Click::Pattern
+                | Click::Pigment
+                | Click::Rename
+        )
+    {
+        s.message = "Finishing the previous action and saving your progress…".into();
+        s.dirty = true;
         return;
     }
     match click.clone() {
@@ -490,7 +569,7 @@ fn interact(
                 s.message = e;
             }
         }
-        Click::Save => s.message = save(&s).map(|_| "Saved".into()).unwrap_or_else(|e| e),
+        Click::Save => save(&mut s),
         Click::Menu => {
             if s.network.is_none() {
                 s.menu = true;
@@ -552,7 +631,9 @@ fn interact(
                     return;
                 }
                 command(&mut s, cmd);
-                s.map_message = if !s.message.is_empty() {
+                s.map_message = if s.local.is_some() {
+                    format!("Travelling to {district}…")
+                } else if !s.message.is_empty() {
                     std::mem::take(&mut s.message)
                 } else if s.network.is_some() {
                     format!("Travel to {district} requested; waiting for the host.")
@@ -696,8 +777,7 @@ fn keyboard(
     typed.clear();
     // Not on the title screen, whose unstarted game would replace the save.
     if keys.just_pressed(KeyCode::F5) && s.started {
-        s.message = save(&s).map(|_| "Saved".into()).unwrap_or_else(|e| e);
-        s.dirty = true;
+        save(&mut s);
     }
     if keys.just_pressed(KeyCode::F7) {
         let back = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
@@ -715,7 +795,8 @@ fn keyboard(
         command(&mut s, GameCommand::EndTurn);
     }
     // On the title screen there is no game to go back to (only the unstarted one).
-    if keys.just_pressed(KeyCode::Escape) && s.network.is_none() && s.started {
+    if keys.just_pressed(KeyCode::Escape) && s.network.is_none() && s.started && !s.local.is_some()
+    {
         s.menu = !s.menu;
         s.dirty = true;
     }
@@ -769,10 +850,65 @@ fn art_watch(time: Res<Time>, mut since: Local<f32>, mut s: ResMut<Session>) {
         s.dirty = true;
     }
 }
+fn scroll_panel(
+    mut event: On<PointerScroll>,
+    conversion: Res<MouseScrollPixelsPerLine>,
+    mut panels: Query<(&ComputedNode, &mut ScrollPosition), With<PanelScroll>>,
+) {
+    let Ok((node, mut scroll)) = panels.get_mut(event.entity) else {
+        return;
+    };
+    if node.is_empty() {
+        return;
+    }
+    let pixels = event.to_pixels(&conversion);
+    let max = ((node.content_size().y - node.size().y) * node.inverse_scale_factor).max(0.0);
+    let old = scroll.y.clamp(0.0, max);
+    let next = (old - pixels.y).clamp(0.0, max);
+    scroll.y = next;
+    // Bubble only the unconsumed distance to the outer page. A panel at its
+    // boundary (or without overflow) must not trap wheel/trackpad input.
+    event.unit = MouseScrollUnit::Pixel;
+    event.x = pixels.x;
+    event.y = pixels.y - (old - next);
+    let remaining = event.x != 0.0 || event.y != 0.0;
+    event.propagate(remaining);
+}
+fn scroll_screen(
+    keys: Res<ButtonInput<KeyCode>>,
+    s: Res<Session>,
+    settings: Res<settings::Settings>,
+    mut roots: Query<(&ComputedNode, &mut ScrollPosition), With<Screen>>,
+) {
+    if (settings.open && settings.tab == settings::Tab::Players && settings.edit_ai_name.is_some())
+        || (!settings.open && !s.menu && s.name_edit.is_some())
+    {
+        return;
+    }
+    for (node, mut scroll) in &mut roots {
+        // A rebuilt root has no layout until PostUpdate. Do not clamp its
+        // restored offset against the temporary zero-sized ComputedNode.
+        if node.is_empty() {
+            continue;
+        }
+        let height = node.size().y * node.inverse_scale_factor;
+        let max = ((node.content_size().y - node.size().y) * node.inverse_scale_factor).max(0.0);
+        let next = if keys.just_pressed(KeyCode::PageDown) {
+            (scroll.y + height * 0.8).min(max)
+        } else if keys.just_pressed(KeyCode::PageUp) {
+            (scroll.y - height * 0.8).max(0.0)
+        } else {
+            scroll.y.min(max)
+        };
+        if next != scroll.y {
+            scroll.y = next;
+        }
+    }
+}
 fn render(
     mut commands: Commands,
     mut s: ResMut<Session>,
-    screens: Query<Entity, With<Screen>>,
+    containers: ScrollContainers,
     mut images: ResMut<Assets<Image>>,
     mut portraits: ResMut<portrait::Cache>,
     mut artwork: ResMut<city::Artwork>,
@@ -804,17 +940,41 @@ fn render(
     };
     let _timing = performance::Span::new("screen_rebuild_cpu_ms");
     s.dirty = false;
-    for entity in &screens {
-        commands.entity(entity).despawn();
+    let screen = if settings.open {
+        Screen::Settings(settings.tab)
+    } else if s.menu {
+        Screen::Selection
+    } else {
+        Screen::Game
+    };
+    let scroll = containers
+        .iter()
+        .find_map(|(_, previous, _, scroll)| (previous == Some(&screen)).then(|| scroll.clone()))
+        .unwrap_or_default();
+    let panel_scroll = if screen == Screen::Game {
+        containers
+            .iter()
+            .find_map(|(_, _, panel, scroll)| panel.then(|| scroll.clone()))
+            .unwrap_or_default()
+    } else {
+        ScrollPosition::default()
+    };
+    for (entity, root, _, _) in &containers {
+        if root.is_some() {
+            commands.entity(entity).despawn();
+        }
     }
     if settings.open {
         commands
             .spawn((
-                Screen,
+                screen,
+                ScrollArea,
+                scroll,
                 Node {
                     width: Val::Percent(100.),
                     height: Val::Percent(100.),
                     padding: UiRect::all(Val::Px(24.)),
+                    overflow: Overflow::scroll_y(),
                     ..column()
                 },
                 BackgroundColor(ui_bg),
@@ -828,13 +988,22 @@ fn render(
     let g = &s.runtime.game;
     let seat = s.network.as_ref().map(|n| n.seat).unwrap_or(0);
     let a = &g.actors[seat];
-    let portrait = portraits.get(seat, a, &g.looks[seat], &mut images);
-    let rival = portraits.get(
-        1 - seat,
-        &g.actors[1 - seat],
-        &g.looks[1 - seat],
-        &mut images,
-    );
+    let portrait = if s.menu {
+        let id = &c.specimen_order[s.specimen];
+        portraits.specimen(id, &c.specimens[id], &mut images)
+    } else {
+        portraits.get(seat, a, &g.looks[seat], &mut images)
+    };
+    let rival = if s.menu {
+        portrait.clone()
+    } else {
+        portraits.get(
+            1 - seat,
+            &g.actors[1 - seat],
+            &g.looks[1 - seat],
+            &mut images,
+        )
+    };
     let city_image = (!s.menu).then(|| artwork.get(c, &mut images));
     // Painted organelle icons (`assets/art/organelles/<id>.png`), if any.
     let organelle_icons: Vec<(String, Handle<Image>)> = if s.inspect {
@@ -843,8 +1012,8 @@ fn render(
         Vec::new()
     };
     let lay = art::layout();
-    let (mk, pt) = (lay.marker as f32, lay.portrait as f32);
-    commands.spawn((Screen,Node{width:Val::Percent(100.0),height:Val::Percent(100.0),padding:UiRect::all(Val::Px(24.0)),..column()},BackgroundColor(ui_bg))).with_children(|root|{
+    let mk = lay.marker as f32;
+    commands.spawn((screen,ScrollArea,scroll,Node{width:Val::Percent(100.0),height:Val::Percent(100.0),padding:UiRect::all(Val::Px(24.0)),overflow:Overflow::scroll_y(),..column()},BackgroundColor(ui_bg))).with_children(|root|{
         root.spawn(Node{align_items:AlignItems::Center,justify_content:JustifyContent::SpaceBetween,..default()}).with_children(|head|{head.spawn(text("CYTOVILLE",32.0,ui_mint));head.spawn(text("ONE CELL. ONE LIFETIME. A WHOLE CITY.",15.0,ui_ink));head.spawn(button(Click::Settings,true)).with_child(text("Settings",15.0,ui_mint));if !s.menu{head.spawn(button(Click::Menu,true)).with_child(text("Menu",15.0,ui_ink));head.spawn(button(Click::Save,s.network.is_none())).with_child(text("Save · F5",15.0,ui_ink));}});
 
         if !s.message.is_empty(){root.spawn(text(s.message.clone(),15.0,Color::srgb(1.0,0.75,0.38)));}
@@ -853,14 +1022,32 @@ fn render(
             root.spawn(text("A protist life simulation and time-management strategy",23.0,ui_ink));root.spawn(text("Develop one cell through its ontogeny. Earn biomass, express organelles and finish your checklist before your rival.",17.0,ui_ink));root.spawn(text("CHOOSE YOUR SPECIMEN",16.0,ui_mint));
             root.spawn(Node{flex_wrap:FlexWrap::Wrap,column_gap:Val::Px(8.0),row_gap:Val::Px(8.0),..default()}).with_children(|row|{for(i,id)in c.specimen_order.iter().enumerate(){row.spawn(button(Click::Specimen(i),true)).with_child(text(format!("{}{}",if s.specimen==i{"● "}else{""},c.specimens[id].name),17.0,ui_ink));}});
             let sp=&c.specimens[&c.specimen_order[s.specimen]];root.spawn(text(format!("{} · {}",sp.latin,sp.title),20.0,ui_mint));root.spawn(text(sp.blurb.clone(),17.0,ui_ink));root.spawn(text("CHOOSE YOUR CELL CYCLE",16.0,ui_mint));
-            for(i,id)in c.scenario_order.iter().enumerate(){root.spawn(button(Click::Scenario(i),true)).with_child(text(format!("{}{} · {} cycles",if s.scenario==i{"● "}else{""},c.scenarios[id].name,c.scenarios[id].turn_limit),18.0,ui_ink));}
-            root.spawn(Node{column_gap:Val::Px(10.0),..default()}).with_children(|row|{for(i,name)in["Gentle","Standard","Fierce"].iter().enumerate(){row.spawn(button(Click::Difficulty(i),true)).with_child(text(format!("{}{}",if s.difficulty==i{"● "}else{""},name),16.0,ui_ink));}});
-            root.spawn(Node{column_gap:Val::Px(12.0),margin:UiRect::top(Val::Px(12.0)),..default()}).with_children(|row|{row.spawn(button(Click::Start,true)).with_child(text("Begin life →",22.0,ui_mint));row.spawn(button(Click::Continue,true)).with_child(text("Continue · F9",20.0,ui_ink));});
-            root.spawn(text("Travel spends ATP. Eat every cycle. Rest to control stress. End a cycle with Space. Progress autosaves after every accepted command.",16.0,ui_ink));return;
+            root.spawn(Node{column_gap:Val::Px(24.0),flex_shrink:0.0,..default()}).with_children(|selection|{
+                selection.spawn(Node{width:Val::Percent(64.0),..column()}).with_children(|choices|{
+                    for(i,id)in c.scenario_order.iter().enumerate(){choices.spawn(button(Click::Scenario(i),true)).with_child(text(format!("{}{} · {} cycles",if s.scenario==i{"● "}else{""},c.scenarios[id].name,c.scenarios[id].turn_limit),18.0,ui_ink));}
+                    choices.spawn(Node{column_gap:Val::Px(10.0),flex_wrap:FlexWrap::Wrap,..default()}).with_children(|row|{for(i,name)in["Gentle","Standard","Fierce"].iter().enumerate(){row.spawn(button(Click::Difficulty(i),true)).with_child(text(format!("{}{}",if s.difficulty==i{"● "}else{""},name),16.0,ui_ink));}});
+                    choices.spawn(Node{column_gap:Val::Px(12.0),margin:UiRect::top(Val::Px(12.0)),flex_wrap:FlexWrap::Wrap,..default()}).with_children(|row|{row.spawn(button(Click::Start,true)).with_child(text("Begin life →",22.0,ui_mint));row.spawn(button(Click::Continue,true)).with_child(text("Continue · F9",20.0,ui_ink));});
+                });
+                selection.spawn((Node{flex_grow:1.0,flex_basis:Val::Px(0.0),padding:UiRect::all(Val::Px(16.0)),align_items:AlignItems::Center,border_radius:BorderRadius::all(Val::Px(18.0)),..column()},BackgroundColor(ui_panel))).with_children(|preview|{
+                    preview.spawn(text(sp.name.clone(),23.0,ui_mint));
+                    preview.spawn((Pickable::IGNORE,CellPulse,UiTransform::default(),ImageNode::new(portrait.clone()),Node{width:Val::Px(180.0),height:Val::Px(180.0),flex_shrink:0.0,..default()}));
+                    preview.spawn(text("YOUR CELL · AT THE START OF LIFE",13.0,ui_mint));
+                    let organelles=sp.start_organelles.iter().map(|id|c.organelles[id].name.as_str()).collect::<Vec<_>>().join(" · ");
+                    preview.spawn(text(organelles,14.0,ui_ink));
+                });
+            });
+            root.spawn(text("Click a district on the map, then choose an action in its panel. Spend ATP to travel and act; earn biomass through work. Feed and rest before ending a cycle (Space), when your rival takes its turn. Accepted actions autosave; Continue (F9) restores your game.",16.0,ui_ink));
+            root.spawn((Node{padding:UiRect::all(Val::Px(16.0)),flex_shrink:0.0,..column()},BackgroundColor(ui_panel))).with_children(|brief|{
+                let scenario=&c.scenarios[&c.scenario_order[s.scenario]];
+                brief.spawn(text(format!("YOUR GOAL · {}",scenario.name),18.0,ui_mint));
+                brief.spawn(text("Complete every objective before the rival cell and before the final cycle. Click a district, then choose an action in its panel. Scroll or use Page Up / Page Down for more.",15.0,ui_ink));
+                for q in &scenario.quests {brief.spawn(text(format!("○ {}",q.label),15.0,ui_ink));}
+            });
+            return;
         }
         root.spawn(text(format!("CYCLE {} / {} · {} → {} | {} · {}",g.turn,c.scenarios[&g.scenario_id].turn_limit,c.weather[&g.weather].name,c.weather[&g.forecast].name,a.name,a.phase),18.0,ui_ink));root.spawn(text(format!("ATP {} / {}     Biomass {} μg C     Nutrition {:.0}%     Stress {:.0}%     Size {:.1}%     Genes T{}",a.atp,a.atp_max,a.biomass,a.nutrition,a.stress,a.size,a.transcription),20.0,ui_mint));
         if g.status!="playing"{root.spawn(text(format!("{} · {}",g.status.to_uppercase(),g.winner.map(|i|format!("{} completed the checklist",g.actors[i].name)).unwrap_or("The biofilm exhausted its nutrients".into())),25.0,ui_mint));}else if g.active!=seat{root.spawn(text("Waiting for the other cell's turn…",18.0,ui_ink));}
-        root.spawn(Node{width:Val::Percent(100.0),flex_grow:1.0,min_height:Val::Px(360.0),column_gap:Val::Px(18.0),..default()}).with_children(|body|{
+        root.spawn(Node{width:Val::Percent(100.0),flex_grow:1.0,flex_basis:Val::Px(0.0),min_height:Val::Px(360.0),column_gap:Val::Px(18.0),..default()}).with_children(|body|{
             body.spawn((Node{width:Val::Percent(56.0),height:Val::Percent(100.0),position_type:PositionType::Relative,..default()},BackgroundColor(ui_panel))).with_children(|map|{
                 map.spawn((Pickable::IGNORE,ImageNode::new(city_image.clone().expect("playing city")),Node{position_type:PositionType::Absolute,width:Val::Percent(100.0),height:Val::Percent(100.0),..default()}));
                 for i in 0..12 {
@@ -886,10 +1073,11 @@ fn render(
                         marker.spawn((Pickable::IGNORE,Node{position_type:PositionType::Absolute,left:Val::Px(-(mk/2.-3.)),top:Val::Px(mk/2.-4.),padding:UiRect::axes(Val::Px(4.),Val::Px(2.)),border_radius:BorderRadius::all(Val::Px(4.)),..default()},BackgroundColor(ui_bg))).with_child((Pickable::IGNORE,text(label,10.,color)));
                     });
                 }
-                map.spawn((CellPulse,UiTransform::default(),ImageNode::new(portrait.clone()),Node{position_type:PositionType::Absolute,left:Val::Px(8.0),bottom:Val::Px(4.0),width:Val::Px(pt),height:Val::Px(pt),..default()}));
-                map.spawn(Node{position_type:PositionType::Absolute,left:Val::Px(pt+15.0),right:Val::Px(12.0),bottom:Val::Px(18.0),..column()}).with_children(|info|{info.spawn(text(format!("{} · {}",c.specimens[&a.specimen].name,g.looks[seat].pattern),15.0,ui_ink));info.spawn(text(format!("{} organelles · {} stored meals · {}",a.organelles.len(),a.storage_stock,a.phase),14.0,ui_ink));info.spawn(text(if s.map_message.is_empty(){"Click a district picture or name; choose an action on the right."}else{&s.map_message},13.0,ui_mint));});
+                // Actor markers already show the cells. Keep the map footer clear
+                // of the bottom-row districts, including in a 720p window.
+                map.spawn((Pickable::IGNORE,Node{position_type:PositionType::Absolute,left:Val::Px(12.0),right:Val::Px(12.0),bottom:Val::Px(8.0),..default()})).with_child((Pickable::IGNORE,text(if s.map_message.is_empty(){"Click a district picture or name; choose an action on the right."}else{&s.map_message},13.0,ui_mint)));
             });
-            body.spawn((Node{width:Val::Percent(44.0),padding:UiRect::all(Val::Px(14.0)),..column()},BackgroundColor(ui_panel))).with_children(|panel|{
+            body.spawn((PanelScroll,panel_scroll,Node{width:Val::Percent(44.0),min_height:Val::Px(0.0),overflow:Overflow::scroll_y(),padding:UiRect::all(Val::Px(14.0)),..column()},BackgroundColor(ui_panel))).with_children(|panel|{
                 if s.inspect{panel.spawn(text("EXPRESSED ORGANELLES",22.0,ui_mint));let page=s.page.min(a.organelles.len().div_ceil(4).saturating_sub(1));for id in a.organelles.iter().skip(page*4).take(4){let o=&c.organelles[id];if let Some(icon)=organelle_icons.iter().find(|(k,_)|k==id).map(|(_,h)|h.clone()){panel.spawn(Node{column_gap:Val::Px(10.0),align_items:AlignItems::Center,..default()}).with_children(|row|{row.spawn((Pickable::IGNORE,ImageNode::new(icon),Node{width:Val::Px(40.0),height:Val::Px(40.0),..default()}));row.spawn(text(o.name.clone(),18.0,ui_mint));});}else{panel.spawn(text(o.name.clone(),18.0,ui_mint));}panel.spawn(text(format!("{} {}",o.effect,o.science),14.0,ui_ink));}panel.spawn(button(Click::Page((page+1)%a.organelles.len().div_ceil(4).max(1)),true)).with_child(text("Next organelles",15.0,ui_ink));panel.spawn(button(Click::Inspect,true)).with_child(text("Back to district",15.0,ui_ink));
                 }else if let Some(event)=g.pending_event.as_ref().and_then(|id|c.events.iter().find(|e|e.id==*id)){
                     panel.spawn(text(event.title.clone(),22.0,ui_mint));panel.spawn(text(event.extra.get("prompt").and_then(|v|v.as_str()).unwrap_or("Encounter"),16.0,ui_ink));for choice in &event.choices{let lock=turn::choice_lock(a,choice);panel.spawn(button(Click::Game(GameCommand::Choose{id:choice.id.clone()}),lock.is_none())).with_child(text(format!("{}{}",choice.label,lock.map(|l|format!(" · {l}")).unwrap_or_default()),15.0,ui_ink));}
@@ -902,7 +1090,7 @@ fn render(
                 panel.spawn(button(Click::Game(GameCommand::EndTurn),g.pending_event.is_none()&&g.active==seat)).with_child(text("End cycle · Space →",20.0,ui_mint));
             });
         });
-        root.spawn(Node{column_gap:Val::Px(24.0),..default()}).with_children(|bottom|{
+        root.spawn(Node{column_gap:Val::Px(24.0),flex_shrink:0.0,..default()}).with_children(|bottom|{
             bottom.spawn(Node{width:Val::Percent(56.0),..column()}).with_children(|goals|{goals.spawn(text("ONTOGENETIC QUEST CHECKLIST",15.0,ui_mint));for q in &c.scenarios[&g.scenario_id].quests{goals.spawn(text(format!("{} {} [{:.0} / {:.0}]",if a.done.contains(&q.id){"✓"}else{"○"},q.label,rules::quest_value(c,a,q),q.target),14.0,ui_ink));}});
             bottom.spawn(Node{width:Val::Percent(44.0),..column()}).with_children(|log|{log.spawn(text(format!("RIVAL: {} · {} goals · {}",g.actors[1-seat].name,g.actors[1-seat].done.len(),g.actors[1-seat].location),15.0,ui_mint));for line in g.log.iter().rev().take(4){log.spawn(text(line,13.0,ui_ink));}});
         });
@@ -925,7 +1113,10 @@ fn animate(
         };
         for mut cell in &mut cells {
             // A visual pulse must not invalidate the UI layout every frame.
-            cell.scale = Vec2::splat(scale);
+            let next = Vec2::splat(scale);
+            if cell.scale != next {
+                cell.scale = next;
+            }
         }
     }
     if s.smoke_until.is_some_and(|d| Instant::now() >= d) {
@@ -980,6 +1171,372 @@ mod tests {
     use std::sync::{Mutex, mpsc};
 
     #[test]
+    fn nested_panel_passes_only_unused_wheel_distance_to_the_page() {
+        use bevy::camera::NormalizedRenderTarget;
+        use bevy::input::touch::TouchPhase;
+        use bevy::picking::{
+            backend::HitData,
+            events::Pointer,
+            pointer::{Location, PointerId},
+        };
+        let mut app = App::new();
+        app.init_resource::<MouseScrollPixelsPerLine>()
+            .add_plugins(bevy::ui_widgets::ScrollAreaPlugin)
+            .add_observer(scroll_panel);
+        // PointerTraversal queries Option<&Window>. Even an optional component
+        // must be registered for EntityRef::get_components to construct its state.
+        app.world_mut().register_component::<Window>();
+        let root = app
+            .world_mut()
+            .spawn((
+                ScrollArea,
+                Node {
+                    overflow: Overflow::scroll_y(),
+                    ..default()
+                },
+                ComputedNode {
+                    size: Vec2::splat(100.0),
+                    content_size: Vec2::new(100.0, 1100.0),
+                    inverse_scale_factor: 1.0,
+                    ..default()
+                },
+            ))
+            .id();
+        let panel = app.world_mut().spawn((PanelScroll, ChildOf(root))).id();
+        let child = app.world_mut().spawn(ChildOf(panel)).id();
+        // Observer registration is deferred. Production runs schedules before
+        // input arrives; this minimal fixture must flush registration explicitly.
+        app.world_mut().flush();
+        assert!(
+            app.world()
+                .entity(child)
+                .get_components::<bevy::picking::events::PointerTraversal>()
+                .is_ok(),
+            "fixture must support the production pointer traversal"
+        );
+        // Content height, starting panel offset, wheel units/distance, final offsets.
+        for (height, start, unit, delta, panel_y, root_y) in [
+            (100.0, 0.0, MouseScrollUnit::Pixel, -60.0, 0.0, 560.0),
+            (200.0, 100.0, MouseScrollUnit::Pixel, -60.0, 100.0, 560.0),
+            (200.0, 0.0, MouseScrollUnit::Pixel, 60.0, 0.0, 440.0),
+            (200.0, 80.0, MouseScrollUnit::Pixel, -60.0, 100.0, 540.0),
+            (200.0, 20.0, MouseScrollUnit::Pixel, 60.0, 0.0, 460.0),
+            (200.0, 20.0, MouseScrollUnit::Pixel, -60.0, 80.0, 500.0),
+            (200.0, 80.0, MouseScrollUnit::Line, -1.0, 100.0, 580.0),
+        ] {
+            app.world_mut().get_mut::<ScrollPosition>(root).unwrap().y = 500.0;
+            app.world_mut().entity_mut(panel).insert((
+                ComputedNode {
+                    size: Vec2::splat(100.0),
+                    content_size: Vec2::new(100.0, height),
+                    inverse_scale_factor: 1.0,
+                    ..default()
+                },
+                ScrollPosition(Vec2::new(0.0, start)),
+            ));
+            app.world_mut().trigger(PointerScroll {
+                entity: child,
+                pointer: Pointer::new(
+                    PointerId::Mouse,
+                    Location {
+                        target: NormalizedRenderTarget::None {
+                            width: 100,
+                            height: 100,
+                        },
+                        position: Vec2::ZERO,
+                    },
+                ),
+                unit,
+                x: 0.0,
+                y: delta,
+                hit: HitData::new(Entity::PLACEHOLDER, 0.0, None, None),
+                phase: TouchPhase::Moved,
+            });
+            assert_eq!(app.world().get::<ScrollPosition>(panel).unwrap().y, panel_y);
+            assert_eq!(app.world().get::<ScrollPosition>(root).unwrap().y, root_y);
+        }
+    }
+
+    #[test]
+    fn controls_preserve_scroll_until_the_screen_or_settings_tab_changes() {
+        let runtime = Runtime::new(
+            Content::builtin(),
+            "euglena",
+            "fresh-daughter",
+            "standard",
+            7,
+            false,
+        )
+        .unwrap();
+        let before = serde_json::to_value(&runtime).unwrap();
+        let mut app = App::new();
+        app.insert_resource(Session {
+            runtime,
+            network: None,
+            local: local::Queue::default(),
+            menu: true,
+            started: false,
+            dirty: true,
+            specimen: 0,
+            scenario: 0,
+            difficulty: 1,
+            seed: 7,
+            page: 0,
+            message: String::new(),
+            map_message: String::new(),
+            save: PathBuf::new(),
+            clock: FixedStep::from_hz(30.0),
+            visual_phase: 0.0,
+            smoke_until: None,
+            name_edit: None,
+            inspect: false,
+        })
+        .init_resource::<settings::Settings>()
+        .init_resource::<Assets<Image>>()
+        .init_resource::<portrait::Cache>()
+        .init_resource::<city::Artwork>()
+        .init_resource::<art::Icons>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .add_systems(Update, (render, scroll_screen).chain())
+        .add_observer(interact);
+        app.update();
+        for (action, expected_screen, expected_y) in [
+            (Click::Scenario(1), Screen::Selection, 240.0),
+            (Click::Difficulty(2), Screen::Selection, 240.0),
+            (
+                Click::Settings,
+                Screen::Settings(settings::Tab::Performance),
+                0.0,
+            ),
+            (
+                Click::SettingsTab(settings::Tab::Accessibility),
+                Screen::Settings(settings::Tab::Accessibility),
+                0.0,
+            ),
+            (
+                Click::Preference(settings::Preference::Contrast),
+                Screen::Settings(settings::Tab::Accessibility),
+                240.0,
+            ),
+            (
+                Click::SettingsTab(settings::Tab::Video),
+                Screen::Settings(settings::Tab::Video),
+                0.0,
+            ),
+            (Click::Settings, Screen::Selection, 0.0),
+        ] {
+            let old_root = app
+                .world_mut()
+                .query_filtered::<Entity, With<Screen>>()
+                .single(app.world())
+                .unwrap();
+            app.world_mut()
+                .get_mut::<ScrollPosition>(old_root)
+                .unwrap()
+                .y = 240.0;
+            let control = app.world_mut().spawn((action, Enabled(true))).id();
+            app.world_mut().trigger(Activate { entity: control });
+            app.update();
+            let (new_root, screen, scroll) = app
+                .world_mut()
+                .query::<(Entity, &Screen, &ScrollPosition)>()
+                .single(app.world())
+                .unwrap();
+            assert_ne!(new_root, old_root, "exercise an actual screen rebuild");
+            assert!(*screen == expected_screen);
+            assert_eq!(scroll.y, expected_y);
+        }
+        assert_eq!(
+            serde_json::to_value(&app.world().resource::<Session>().runtime).unwrap(),
+            before,
+            "presentation and next-game choices must not mutate the current game"
+        );
+        let root = app
+            .world_mut()
+            .query_filtered::<Entity, With<Screen>>()
+            .single(app.world())
+            .unwrap();
+        app.world_mut().entity_mut(root).insert(ComputedNode {
+            size: Vec2::splat(100.0),
+            content_size: Vec2::new(100.0, 1100.0),
+            inverse_scale_factor: 1.0,
+            ..default()
+        });
+        // Hidden editors must not consume page navigation; visible ones retain it.
+        for (open, menu, tab, rename, ai_name, expected) in [
+            (true, false, settings::Tab::Video, true, false, 80.0),
+            (false, false, settings::Tab::Players, false, true, 80.0),
+            (true, false, settings::Tab::Video, false, true, 80.0),
+            (false, true, settings::Tab::Video, true, false, 80.0),
+            (false, false, settings::Tab::Video, true, false, 0.0),
+            (true, false, settings::Tab::Players, false, true, 0.0),
+        ] {
+            {
+                let mut session = app.world_mut().resource_mut::<Session>();
+                session.menu = menu;
+                session.name_edit = rename.then(String::new);
+            }
+            {
+                let mut settings = app.world_mut().resource_mut::<settings::Settings>();
+                settings.open = open;
+                settings.tab = tab;
+                settings.edit_ai_name = ai_name.then(String::new);
+            }
+            app.world_mut().get_mut::<ScrollPosition>(root).unwrap().y = 0.0;
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(KeyCode::PageDown);
+            app.update();
+            assert_eq!(app.world().get::<ScrollPosition>(root).unwrap().y, expected);
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .reset_all();
+        }
+        {
+            let mut settings = app.world_mut().resource_mut::<settings::Settings>();
+            settings.open = false;
+            settings.edit_ai_name = None;
+        }
+        {
+            let mut session = app.world_mut().resource_mut::<Session>();
+            session.menu = false;
+            session.name_edit = None;
+            session.dirty = true;
+        }
+        app.update();
+        for (action, expected) in [(Click::Inspect, 120.0), (Click::Inspect, 120.0)] {
+            let panel = app
+                .world_mut()
+                .query_filtered::<Entity, With<PanelScroll>>()
+                .single(app.world())
+                .unwrap();
+            app.world_mut().get_mut::<ScrollPosition>(panel).unwrap().y = 120.0;
+            let control = app.world_mut().spawn((action, Enabled(true))).id();
+            app.world_mut().trigger(Activate { entity: control });
+            app.update();
+            let (replacement, scroll) = app
+                .world_mut()
+                .query_filtered::<(Entity, &ScrollPosition), With<PanelScroll>>()
+                .single(app.world())
+                .unwrap();
+            assert_ne!(replacement, panel);
+            assert_eq!(
+                scroll.y, expected,
+                "action-panel rebuild preserves its offset"
+            );
+        }
+        for _ in 0..2 {
+            let control = app.world_mut().spawn((Click::Settings, Enabled(true))).id();
+            app.world_mut().trigger(Activate { entity: control });
+            app.update();
+        }
+        let scroll = app
+            .world_mut()
+            .query_filtered::<&ScrollPosition, With<PanelScroll>>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(scroll.y, 0.0, "changing screens resets the action panel");
+        assert_eq!(
+            serde_json::to_value(&app.world().resource::<Session>().runtime).unwrap(),
+            before,
+            "scroll and inspection changes preserve the authoritative game"
+        );
+    }
+
+    #[test]
+    fn stalled_local_work_keeps_animation_running_and_blocks_state_replacement() {
+        let runtime = Runtime::new(
+            Content::builtin(),
+            "euglena",
+            "full-cycle",
+            "standard",
+            7,
+            false,
+        )
+        .unwrap();
+        let before = serde_json::to_value(&runtime).unwrap();
+        let queue = local::Queue::default();
+        let (release, wait) = mpsc::channel();
+        queue
+            .submit(|| {
+                local::Job::spawn(move || {
+                    wait.recv().map_err(|e| e.to_string())?;
+                    Err("fixture write failure".into())
+                })
+            })
+            .unwrap();
+        // A second request must be rejected before its work starts.
+        assert!(
+            queue
+                .submit(|| panic!("second job must not start"))
+                .is_err()
+        );
+        let mut app = App::new();
+        app.insert_resource(Session {
+            runtime,
+            network: None,
+            local: queue.clone(),
+            menu: false,
+            started: true,
+            dirty: false,
+            specimen: 0,
+            scenario: 0,
+            difficulty: 1,
+            seed: 7,
+            page: 0,
+            message: String::new(),
+            map_message: String::new(),
+            save: PathBuf::new(),
+            clock: FixedStep::from_hz(30.),
+            visual_phase: 0.,
+            smoke_until: None,
+            name_edit: None,
+            inspect: false,
+        })
+        .init_resource::<Time>()
+        .init_resource::<settings::Settings>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .add_message::<bevy::input::keyboard::KeyboardInput>()
+        .add_message::<AppExit>()
+        .add_systems(Update, (local_updates, keyboard, animate).chain())
+        .add_observer(interact);
+        let start = app.world_mut().spawn((Click::Start, Enabled(true))).id();
+        app.world_mut().trigger(Activate { entity: start });
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Space);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::F9);
+        for _ in 0..30 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(34));
+            app.update();
+        }
+        let session = app.world().resource::<Session>();
+        assert!(
+            session.visual_phase > 0.5,
+            "pending I/O stopped animation updates"
+        );
+        assert_eq!(serde_json::to_value(&session.runtime).unwrap(), before);
+        assert!(!session.menu);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+        release.send(()).unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while queue.is_some() && Instant::now() < deadline {
+            app.update();
+            std::thread::yield_now();
+        }
+        assert!(!queue.is_some());
+        let session = app.world().resource::<Session>();
+        assert_eq!(session.message, "fixture write failure");
+        assert_eq!(serde_json::to_value(&session.runtime).unwrap(), before);
+    }
+
+    #[test]
     fn research_settings_do_not_issue_game_commands_or_enable_backends() {
         let mut app = App::new();
         let runtime = Runtime::new(
@@ -995,6 +1552,7 @@ mod tests {
         app.insert_resource(Session {
             runtime,
             network: None,
+            local: local::Queue::default(),
             menu: false,
             started: true,
             dirty: false,
@@ -1073,6 +1631,7 @@ mod tests {
             )
             .unwrap(),
             network: None,
+            local: local::Queue::default(),
             menu: false,
             started: true,
             dirty: false,
@@ -1114,6 +1673,7 @@ mod tests {
         Session {
             runtime,
             network: None,
+            local: local::Queue::default(),
             menu: false,
             started: true,
             dirty: false,
@@ -1131,6 +1691,12 @@ mod tests {
             name_edit: None,
             inspect: false,
         }
+    }
+
+    /// A manual save, waited for: the offline queue saves on its own thread.
+    fn save_now(s: &mut Session) -> Result<(), String> {
+        start_local(s, None)?;
+        s.local.finish().map(|_| ())
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -1160,7 +1726,7 @@ mod tests {
         small.validate().unwrap();
         let dir = scratch("menu");
         let mut s = local(new_game(small), dir.join("save.json"));
-        save(&s).unwrap();
+        save_now(&mut s).unwrap();
         let builtin = Content::builtin();
         s.runtime = new_game(builtin.clone());
         s.specimen = builtin.specimen_order.len() - 1;
@@ -1179,12 +1745,12 @@ mod tests {
     fn a_game_too_large_to_load_never_replaces_the_last_save() {
         let dir = scratch("large");
         let mut s = local(new_game(Content::builtin()), dir.join("save.json"));
-        save(&s).unwrap();
+        save_now(&mut s).unwrap();
         let mut big = Content::builtin();
         big.specimens.get_mut("euglena").unwrap().blurb = "x".repeat(MAX_SAVE_BYTES + (1 << 20));
         big.validate().unwrap();
         s.runtime = new_game(big);
-        let result = save(&s);
+        let result = save_now(&mut s);
         load(&mut s).expect("the last save still loads");
         assert!(s.runtime.content.specimens["euglena"].blurb.len() < 1024);
         assert!(result.is_err(), "an unloadable save was written");
@@ -1297,7 +1863,7 @@ mod tests {
         let grown: Runtime = serde_json::from_value(v).unwrap();
         grown.validate().unwrap();
         let mut s = local(grown, dir.join("save.json"));
-        assert_eq!(save(&s), Ok(()), "a full game must save");
+        assert_eq!(save_now(&mut s), Ok(()), "a full game must save");
         s.runtime = new_game(Content::builtin());
         assert_eq!(load(&mut s), Ok(()), "and continue");
         assert_eq!(s.runtime.trace.events.len() as u64, full);
@@ -1370,6 +1936,9 @@ mod tests {
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::F5);
         app.update();
+        // The save runs on the offline queue's thread: wait for it.
+        let queue = app.world().resource::<Session>().local.clone();
+        queue.finish().unwrap();
         assert_ne!(std::fs::read(&path).unwrap(), b"earlier game");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1420,6 +1989,9 @@ mod tests {
             .add_systems(Update, keyboard);
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::F5);
         app.update();
+        // The save runs on the offline queue's thread: wait for it.
+        let queue = app.world().resource::<Session>().local.clone();
+        queue.finish().unwrap();
         assert_ne!(std::fs::read(&path).unwrap(), b"earlier game");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1432,7 +2004,7 @@ mod tests {
         let mut other = new_game(Content::builtin());
         other.game.revision += 5;
         s.runtime.game.revision += 3;
-        save(&s).unwrap();
+        save_now(&mut s).unwrap();
         let expected = serde_json::to_value(&s.runtime).unwrap();
         let mut fresh = local(other, dir.join("save.json"));
         fresh.menu = true;
@@ -1471,6 +2043,7 @@ mod tests {
                 invitation: String::new(),
                 resume: serde_json::Value::Null,
             }),
+            local: local::Queue::default(),
             menu: false,
             started: true,
             dirty: false,
