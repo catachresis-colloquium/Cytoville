@@ -9,6 +9,8 @@ Develop one cell through its lifetime: travel, feed, work, study gene expression
 express organelles, regulate stress and complete an ontogenetic quest checklist.
 This is individual-cell development, not population evolution.
 
+image::docs/screenshots/cytoville-mid-game.png[Cytoville: a cell in mid-game on the city map]
+
 == Native game
 
 Rust owns every game rule and save. Bevy presents the city and cell.
