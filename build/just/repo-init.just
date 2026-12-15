@@ -342,20 +342,20 @@ repo-init archetype="":
     if [ -d "build/container" ]; then
         echo ""
         echo "── Container configuration (optional) ─────────"
-        ask "Service name [${SERVICE_NAME:-${REPO,,}}]: " _SERVICE_NAME
-        SERVICE_NAME="${_SERVICE_NAME:-${SERVICE_NAME:-${REPO,,}}}"
+        ask "Service name [${SERVICE_NAME:-$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')}]: " _SERVICE_NAME
+        SERVICE_NAME="${_SERVICE_NAME:-${SERVICE_NAME:-$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')}}"
         ask "Primary port [${PORT:-8080}]: " _PORT
         PORT="${_PORT:-${PORT:-8080}}"
-        ask "Container registry [${REGISTRY:-ghcr.io/${OWNER,,}}]: " _REGISTRY
-        REGISTRY="${_REGISTRY:-${REGISTRY:-ghcr.io/${OWNER,,}}}"
+        ask "Container registry [${REGISTRY:-ghcr.io/$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')}]: " _REGISTRY
+        REGISTRY="${_REGISTRY:-${REGISTRY:-ghcr.io/$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')}}"
         # The values fill double-quoted KYAML scalars: refuse a value that
         # would break them now, before anything is written.
         bash scripts/format-container-kyaml.sh --check-values "$SERVICE_NAME" "$PORT" "$REGISTRY" \
             || { echo "ERROR: mint aborted before writing anything — see above."; exit 1; }
     else
-        SERVICE_NAME="${SERVICE_NAME:-${REPO,,}}"
+        SERVICE_NAME="${SERVICE_NAME:-$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')}"
         PORT="${PORT:-8080}"
-        REGISTRY="${REGISTRY:-ghcr.io/${OWNER,,}}"
+        REGISTRY="${REGISTRY:-ghcr.io/$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')}"
     fi
 
     # --- Derived values ---
