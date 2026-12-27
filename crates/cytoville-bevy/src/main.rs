@@ -387,8 +387,8 @@ fn start_game(content: Content, difficulty: usize, seed: u32) -> Result<Runtime,
 fn read_resume_ticket(path: &str) -> Result<(String, serde_json::Value), String> {
     let bytes =
         std::fs::read(path).map_err(|e| format!("cannot read the resume file {path}: {e}"))?;
-    let ticket: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("{path} is not a resume file: {e}"))?;
+    let ticket: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|e| format!("{path} is not a resume file: {e}"))?;
     let server = ticket["server"]
         .as_str()
         .ok_or_else(|| format!("the resume file {path} names no server"))?;

@@ -248,9 +248,8 @@ pub fn over(dst: &mut [u8], dw: usize, dh: usize, src: &Picture, left: i32, top:
                 for c in 0..3 {
                     let sc = src.rgba[k + c] as f32;
                     let dc = dst[o + c] as f32;
-                    dst[o + c] =
-                        ((sc * sa_f + dc * da_f * (1.0 - sa_f)) / out_a + 0.5).clamp(0.0, 255.0)
-                            as u8;
+                    dst[o + c] = ((sc * sa_f + dc * da_f * (1.0 - sa_f)) / out_a + 0.5)
+                        .clamp(0.0, 255.0) as u8;
                 }
                 dst[o + 3] = (out_a * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
             }
@@ -705,7 +704,9 @@ impl Library {
                 .filter(|(k, e)| k.as_str() != keep && e.picture.is_some())
                 .min_by_key(|(_, e)| e.last_used)
                 .map(|(k, _)| k.clone());
-            let Some(key) = victim else { break; };
+            let Some(key) = victim else {
+                break;
+            };
             if let Some(e) = self.entries.get_mut(&key) {
                 e.picture = None;
             }

@@ -4,7 +4,7 @@
 # PR #244 configuration regressions: the retired runtime policy must not ship,
 # and governance must run for pull requests targeting any branch with a locked
 # checkout of metadatastician/standards at a full 40-hex SHA.
-# Includes the proof-policy mapping and the current draft canon 2.1.5 identity.
+# Includes the proof-policy mapping and the released canon 2.2.0 identity.
 # These are configuration checks, not proof compiler runs or release evidence.
 # Usage: bash tests/workflows/governance_policy_test.sh
 # Requires Bun; reads local policy documents, YAML and deed fields only.
@@ -190,18 +190,18 @@ console.log("PASS: new proof instructions require needs, verification, rechecks 
 
 // Keep the independently specified canon tuple together: a version-only
 // bump or retaining the previous gates hash would misidentify the canon.
-// The current upstream identity is draft; this is not a publication claim.
+// The upstream release identifies the canon independently of game releases.
 const field = (key) => execFileSync("bash", [resolve(root, "scripts/deed-field.sh"),
   resolve(root, "cytoville_chora.deed"), "canon", key], { encoding: "utf8" }).trim();
 assert.deepEqual([field("version"), field("criteria-sha256"), field("gates-sha256")], [
-  "2.1.5",
+  "2.2.0",
   "6a5aa8857bd0d0d58ef48827938ca17c251b6b854dacf59d306388d61694d82a",
-  "5c510bba025be718deebb12d0333bfe7db2da43c66578b728b1a334df65290b1",
-], "canon 2.1.5 retains the criteria and adopts corrected gate-table identity");
+  "96caff54084c3b2de640f39946a2544970f2e45c437659df071d44752129daf8",
+], "canon 2.2.0 retains the criteria and adopts corrected gate-table identity");
 assert.equal(execFileSync("bash", [resolve(root, "scripts/deed-field.sh"),
   resolve(root, "cytoville_chora.deed"), "provenance", "canon-version"],
   { encoding: "utf8" }).trim(), "2.1.4", "mint provenance must not follow adoption");
-console.log("PASS: current draft canon identity and original mint provenance are distinct");
+console.log("PASS: released canon identity and original mint provenance are distinct");
 
 // A skipped or failed reusable acceptance job must never turn the established
 // required Rust check green. Exercise its actual shell verdict for every result.

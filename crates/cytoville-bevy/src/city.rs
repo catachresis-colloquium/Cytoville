@@ -1602,7 +1602,10 @@ mod tests {
         // nearer the left edge, room on the left: left of the icon, centred on the node's height
         let p = plate_at(Vec2::new(40., 30.), Vec2::ZERO, icon, true, None);
         assert!(
-            p.distance(Vec2::new(40. - icon - PLATE_GAP - PLATE_W, 30. - PLATE_H / 2.)) < 1e-4,
+            p.distance(Vec2::new(
+                40. - icon - PLATE_GAP - PLATE_W,
+                30. - PLATE_H / 2.
+            )) < 1e-4,
             "{p}"
         );
         // nearer the right edge, room on the right
@@ -1812,8 +1815,16 @@ mod tests {
                 ("s".into(), Vec2::new(4., 8.)),
             ],
             vec![
-                ("p".into(), "q".into(), vec![Vec2::new(10., 3.), Vec2::new(20., 3.)]),
-                ("r".into(), "s".into(), vec![Vec2::new(3., 8.), Vec2::new(4., 8.)]),
+                (
+                    "p".into(),
+                    "q".into(),
+                    vec![Vec2::new(10., 3.), Vec2::new(20., 3.)],
+                ),
+                (
+                    "r".into(),
+                    "s".into(),
+                    vec![Vec2::new(3., 8.), Vec2::new(4., 8.)],
+                ),
             ],
         );
         let path = network.route(Vec2::new(0., 5.), "s").unwrap();
