@@ -1148,7 +1148,7 @@ impl Journey {
             self.path = path;
             let length = *self.walked.last().expect("two points");
             // Longer ways take longer, up to a cap so a trip across town stays brisk.
-            self.duration = (length / 45.).clamp(0.65, 2.4);
+            self.duration = (length / 76.).clamp(0.38, 1.35);
         } else {
             self.generation = generation;
         }
@@ -1210,7 +1210,9 @@ pub fn animate(
         let target = in_lane(destination(location, &s.runtime.content));
         let slot = &mut motion.0[marker.0];
         let journey = slot.get_or_insert_with(|| Journey::new_at(target, generation));
-        if settings.preferences.reduced_motion {
+        if settings.preferences.reduced_motion
+            && (journey.to != target || journey.elapsed < journey.duration)
+        {
             *journey = Journey::new_at(target, generation);
         }
         // Along the drawn roads (built when the destination or road artwork changes).
@@ -1219,7 +1221,10 @@ pub fn animate(
                 .route(from - lane, location)
                 .map(|path| path.into_iter().map(in_lane).collect())
         });
-        transform.translation = bevy::ui::Val2::percent(current.x, current.y);
+        let position = bevy::ui::Val2::percent(current.x, current.y);
+        if transform.translation != position {
+            transform.translation = position;
+        }
     }
     let t = if settings.preferences.reduced_motion {
         0.
@@ -1357,8 +1362,9 @@ mod tests {
         assert!(near_b, "passes through b");
         assert!(longest_hop < 3., "no jumps: {longest_hop}");
         // a longer way takes longer than the straight line would have
-        let min_duration = (a.distance(c) / 45.).clamp(0.65, 1.5) - 1e-3;
-        assert!(journey.duration > min_duration);
+        let straight = (a.distance(c) / 76.).clamp(0.38, 1.35);
+        assert!(journey.duration > straight);
+        assert!(journey.duration <= 1.35);
     }
 
     #[test]

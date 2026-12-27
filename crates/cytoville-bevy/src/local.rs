@@ -29,7 +29,7 @@ impl Queue {
 
     pub fn start(
         &self,
-        runtime: Runtime,
+        runtime: Arc<Runtime>,
         path: PathBuf,
         command: Option<Command>,
     ) -> Result<(), String> {
@@ -74,7 +74,7 @@ impl Queue {
 }
 
 pub struct Completed {
-    pub runtime: Runtime,
+    pub runtime: Arc<Runtime>,
     pub manual_save: bool,
     pub travelled: bool,
 }
@@ -86,7 +86,7 @@ pub struct Job {
 
 impl Job {
     pub fn start(
-        runtime: Runtime,
+        runtime: Arc<Runtime>,
         path: PathBuf,
         command: Option<Command>,
     ) -> Result<Self, String> {
@@ -104,15 +104,16 @@ impl Job {
         }
         Self::spawn(move || {
             let _timing = performance::Span::new("command_and_autosave_ms");
-            let mut runtime = runtime;
             let travelled = matches!(command, Some(Command::Travel { .. }));
-            if let Some(command) = &command {
+            let runtime = if let Some(command) = &command {
                 let _timing = performance::Span::new("local_dispatch_ms");
-                runtime.dispatch(0, command)?;
-            }
+                Arc::new(runtime.dispatched(0, command)?)
+            } else {
+                runtime
+            };
             let bytes = {
                 let _timing = performance::Span::new("save_serialize_ms");
-                serde_json::to_vec(&runtime).map_err(|e| e.to_string())?
+                serde_json::to_vec(runtime.as_ref()).map_err(|e| e.to_string())?
             };
             // Never replace the last save with one that `load` would refuse.
             if bytes.len() > MAX_SAVE_BYTES {
@@ -212,13 +213,23 @@ mod tests {
             !path.exists(),
             "refuse to overwrite an existing test checkpoint"
         );
-        let result = Job::start(runtime, path.clone(), Some(Command::EndTurn))
+        let baseline = Arc::new(runtime);
+        let result = Job::start(baseline.clone(), path.clone(), Some(Command::EndTurn))
             .unwrap()
             .finish()
             .unwrap();
         let expected = serde_json::to_vec(&expected).unwrap();
-        assert_eq!(serde_json::to_vec(&result.runtime).unwrap(), expected);
+        assert_eq!(baseline.game.turn, 1);
+        assert_eq!(
+            serde_json::to_vec(result.runtime.as_ref()).unwrap(),
+            expected
+        );
         assert_eq!(std::fs::read(&path).unwrap(), expected);
+        let saved = Job::start(result.runtime.clone(), path.clone(), None)
+            .unwrap()
+            .finish()
+            .unwrap();
+        assert!(Arc::ptr_eq(&result.runtime, &saved.runtime));
         std::fs::remove_file(path).unwrap();
     }
 
@@ -244,7 +255,7 @@ mod tests {
         drop(file);
         for extension in ["tmp", "TMP", "TmP"] {
             let result = Job::start(
-                runtime.clone(),
+                Arc::new(runtime.clone()),
                 root.with_extension(extension),
                 Some(Command::EndTurn),
             )
@@ -258,9 +269,13 @@ mod tests {
             std::fs::read(&root).unwrap().is_empty(),
             "reserved temporary path was overwritten"
         );
-        let result = Job::start(runtime, root.join("save.json"), Some(Command::EndTurn))
-            .unwrap()
-            .finish();
+        let result = Job::start(
+            Arc::new(runtime),
+            root.join("save.json"),
+            Some(Command::EndTurn),
+        )
+        .unwrap()
+        .finish();
         assert!(matches!(result, Err(e) if e.contains("not saved")));
         std::fs::remove_file(root).unwrap();
     }
@@ -284,7 +299,7 @@ mod tests {
                         false,
                     )?;
                     Ok(Completed {
-                        runtime,
+                        runtime: Arc::new(runtime),
                         manual_save: true,
                         travelled: false,
                     })

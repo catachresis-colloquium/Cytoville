@@ -1,6 +1,15 @@
 = Graphical acceptance, 2026-11-07
 // SPDX-License-Identifier: CC-BY-SA-4.0
 
+== 0.2.0-alpha.1 candidate checks
+
+In the restored offline run, open the guide, try Space, close the guide and
+travel home. The checkpoint must advance by exactly one command. Use only
+encounter responses and cycle ends until a loss. Capture the result, reject
+another cycle, replay with Enter, verify that the previous checkpoint
+survives and visit the university in cycle one with the original specimen.
+These are acceptance criteria. The historical receipts below predate them.
+
 == Executed boundary
 
 `scripts/cytoville-graphical-acceptance.sh` passed locally against the actual

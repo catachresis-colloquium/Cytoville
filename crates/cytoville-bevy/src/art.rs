@@ -1885,14 +1885,18 @@ mod tests {
             .unwrap();
         let mut library = Library::default();
         assert!(library.refresh_in(Some(&a)));
-        let rgba_a = library.get("specimens/amoeba.png").unwrap().rgba;
-        assert_eq!(rgba_a, [1, 1, 1, 255]);
+        assert_eq!(
+            library.get("specimens/amoeba.png").unwrap().rgba,
+            [1, 1, 1, 255]
+        );
         assert_eq!(library.layout.marker, 70);
         let before = library.generation;
         assert!(library.refresh_in(Some(&b)));
         assert!(library.generation > before);
-        let rgba_b = library.get("specimens/amoeba.png").unwrap().rgba;
-        assert_eq!(rgba_b, [2, 2, 2, 255]);
+        assert_eq!(
+            library.get("specimens/amoeba.png").unwrap().rgba,
+            [2, 2, 2, 255]
+        );
         let no_backdrop = library.get("city/backdrop.png").is_none();
         assert!(no_backdrop, "b has no backdrop: code-drawn water");
         let marker = library.layout.marker;
@@ -2189,8 +2193,10 @@ mod tests {
 
         let mut library = Library::default();
         assert!(library.refresh_in(Some(&dir)));
-        let before_rgba = library.get("specimens/amoeba.png").unwrap().rgba;
-        assert_eq!(before_rgba, [10, 20, 30, 255]);
+        assert_eq!(
+            library.get("specimens/amoeba.png").unwrap().rgba,
+            [10, 20, 30, 255]
+        );
         assert_eq!(library.layout.marker, 60);
 
         // Overwrite in place with different contents of the exact same byte length and timestamp.
@@ -2211,8 +2217,10 @@ mod tests {
             .unwrap();
 
         assert!(library.refresh_in(Some(&dir)));
-        let after_rgba = library.get("specimens/amoeba.png").unwrap().rgba;
-        assert_eq!(after_rgba, [40, 50, 60, 255]);
+        assert_eq!(
+            library.get("specimens/amoeba.png").unwrap().rgba,
+            [40, 50, 60, 255]
+        );
         assert_eq!(library.layout.marker, 75);
         let _ = fs::remove_dir_all(&dir);
     }

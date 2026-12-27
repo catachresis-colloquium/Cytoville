@@ -122,6 +122,13 @@ impl Runtime {
         })
     }
     pub fn dispatch(&mut self, seat: usize, command: &Command) -> Result<(), String> {
+        *self = self.dispatched(seat, command)?;
+        Ok(())
+    }
+
+    /// Compute an acknowledged candidate without mutating the current snapshot.
+    /// Offline clients can retain the last saved state while a worker advances it.
+    pub fn dispatched(&self, seat: usize, command: &Command) -> Result<Self, String> {
         self.rival_settings.validate()?;
         let mut next = self.clone();
         next.game = apply(&next.content, &next.game, seat, command)?;
@@ -143,8 +150,7 @@ impl Runtime {
             next.run_rival()?;
         }
         next.validate()?;
-        *self = next;
-        Ok(())
+        Ok(next)
     }
     pub fn validate(&self) -> Result<(), String> {
         self.rival_settings.validate()?;

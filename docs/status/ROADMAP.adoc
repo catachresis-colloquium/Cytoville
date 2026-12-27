@@ -1,6 +1,19 @@
 = Cytoville roadmap
 // SPDX-License-Identifier: CC-BY-SA-4.0
 
+== 0.2.0-alpha.1 single-player candidate
+
+The Rust workspace now targets a complete solo journey. The field guide
+connects quest hints with controls and last-cycle notes. The results screen
+compares both checklists and offers replay or a return to selection. Local
+actions share the last committed snapshot with a worker that computes and
+persists the next state. Travel animation now takes 0.38 to 1.35 seconds of
+animation time under normal frame pacing. Reduced motion snaps to the target.
+
+Before release, check a complete win and loss, save recovery, compact layout,
+and Windows hardware timings. Keep the Elixir host on loopback. The next
+two-client milestone still needs independent clients and reconnect testing.
+
 == Native alpha
 
 The authoritative engine, Bevy client, actual Zig rival, Enaction traces, Idris

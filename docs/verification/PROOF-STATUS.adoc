@@ -52,6 +52,10 @@ does not migrate the reusable workflow or claim a new proof execution.
 |Creusot / Pearlite; Verus / ownership and transition specifications
 |open
 |New thread/file boundary has regression tests, not proofs. Specify the actual queue transitions for both verifier scopes; Rust thread/mutex semantics, serde, tempfile 3.27.0 and OS file replacement remain external assumptions. Neither verifier has checked this boundary.
+|`Runtime::dispatched`, `Runtime::dispatch` and shared Bevy checkpoints
+|Creusot with Pearlite contracts and complementary Verus ownership specifications
+|open
+|Prove that rejection preserves the input, accepted dispatch refines one authoritative transition including the rival, and a manual save preserves the same snapshot. Verify that only a successful commit publishes the next snapshot and that no outstanding worker can replace a replay. The existing budget proofs do not cover these obligations. The Idris2 ABI and Zig FFI/API are unchanged. Correspondence, marshaling, ownership and calling convention across the native boundary remain unproved here.
 |===
 
 Normal process exit drains the pending worker. File write/rename is not fsync

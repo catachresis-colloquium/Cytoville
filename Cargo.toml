@@ -7,7 +7,7 @@ members = ["crates/cytoville-budget", "crates/cytoville-core", "crates/cytoville
 default-members = ["crates/cytoville-core", "crates/cytoville-native", "crates/cytoville-runtime", "crates/cytoville-ums"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0-alpha.1"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 authors = ["Jonathan D.A. Jewell <j.d.a.jewell@open.ac.uk>"]

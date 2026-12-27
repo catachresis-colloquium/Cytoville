@@ -2472,7 +2472,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "cytoville-bevy"
-version = "0.1.0"
+version = "0.2.0-alpha.1"
 dependencies = [
  "bevy",
  "cytoville-core",
@@ -2487,14 +2487,14 @@ dependencies = [
 
 [[package]]
 name = "cytoville-budget"
-version = "0.1.0"
+version = "0.2.0-alpha.1"
 dependencies = [
  "creusot-std",
 ]
 
 [[package]]
 name = "cytoville-core"
-version = "0.1.0"
+version = "0.2.0-alpha.1"
 dependencies = [
  "cytoville-budget",
  "serde",
@@ -2504,14 +2504,14 @@ dependencies = [
 
 [[package]]
 name = "cytoville-native"
-version = "0.1.0"
+version = "0.2.0-alpha.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "cytoville-runtime"
-version = "0.1.0"
+version = "0.2.0-alpha.1"
 dependencies = [
  "cytoville-core",
  "cytoville-native",
@@ -2522,7 +2522,7 @@ dependencies = [
 
 [[package]]
 name = "cytoville-ums"
-version = "0.1.0"
+version = "0.2.0-alpha.1"
 dependencies = [
  "cytoville-core",
  "serde_json",
