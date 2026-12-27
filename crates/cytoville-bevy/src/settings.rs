@@ -158,19 +158,17 @@ impl Settings {
             ..default()
         };
         match read_capped(&path, 16 * 1024) {
-            Ok(bytes) => {
-                match serde_json::from_slice::<Preferences>(&bytes) {
-                    Ok(prefs)
-                        if prefs.resolution < 3
-                            && prefs.frame_queue <= 3
-                            && prefs.difficulty < 3
-                            && prefs.rival.validate().is_ok() =>
-                    {
-                        result.preferences = prefs
-                    }
-                    _ => result.notice = "Saved settings were invalid; using defaults.".into(),
+            Ok(bytes) => match serde_json::from_slice::<Preferences>(&bytes) {
+                Ok(prefs)
+                    if prefs.resolution < 3
+                        && prefs.frame_queue <= 3
+                        && prefs.difficulty < 3
+                        && prefs.rival.validate().is_ok() =>
+                {
+                    result.preferences = prefs
                 }
-            }
+                _ => result.notice = "Saved settings were invalid; using defaults.".into(),
+            },
             Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
                 result.notice = "Saved settings were too large; using defaults.".into()
             }
@@ -312,7 +310,9 @@ impl Settings {
 }
 
 fn save_art_pack(settings: &Path, pack: Option<&str>) -> std::io::Result<()> {
-    let Some(id) = pack else { return Ok(()); };
+    let Some(id) = pack else {
+        return Ok(());
+    };
     let path = art_pack_path(settings);
     let body = format!("{id}\n");
     write_replacing(&path, body.as_bytes(), false)
@@ -384,7 +384,10 @@ pub fn read_capped(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
     let file = std::fs::File::open(path)?;
     file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max {
-        return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, "file too large"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            "file too large",
+        ));
     }
     Ok(bytes)
 }
@@ -948,10 +951,8 @@ mod tests {
     }
     #[test]
     fn a_failed_save_of_the_art_choice_is_shown() {
-        let dir = std::env::temp_dir().join(format!(
-            "cytoville-settings-unsaved-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("cytoville-settings-unsaved-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut settings = Settings {
             path: Some(dir.join("no-such-folder/settings.json")),
@@ -972,10 +973,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_save_never_writes_through_a_planted_temporary() {
-        let dir = std::env::temp_dir().join(format!(
-            "cytoville-settings-planted-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("cytoville-settings-planted-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let victim = dir.join("victim");
@@ -1013,7 +1012,8 @@ mod tests {
         if std::fs::File::open(&dir).is_err() {
             let err = write_replacing(&path, b"new", false).unwrap_err();
             assert!(
-                err.to_string().contains("durability could not be confirmed"),
+                err.to_string()
+                    .contains("durability could not be confirmed"),
                 "{err}"
             );
             assert_eq!(std::fs::read(&path).unwrap(), b"new");

@@ -146,6 +146,39 @@ shot 07-restored
 # Prove the restored UI accepts commands, rather than merely retaining a file.
 click 140 348
 wait_for 'restored game remains playable' state '.game.actors[0].atp == 66'
+
+# Finish the restored run using the real keyboard handler and the native rival.
+# An idle cell cannot build its vacuole. Both a rival victory and timeout are losses.
+revision="$(jq .game.revision "$save")"
+key F1
+shot 07a-field-guide
+key space
+key F1
+key h
+wait_for 'guide blocks gameplay and H travels home' state \
+  ".game.revision == $((revision + 1)) and .game.actors[0].location == \"home\""
+for _ in $(seq 1 40); do
+  [[ "$(jq -r .game.status "$save")" == playing ]] || break
+  revision="$(jq .game.revision "$save")"
+  case "$(jq -r .game.pendingEvent "$save")" in
+    null) key space ;;
+    anoxicpocket) key 2 ;;
+    grazer|osmotic|motor) key 3 ;;
+    *) key 1 ;;
+  esac
+  wait_for 'action or encounter checkpoint' state ".game.revision > $revision"
+done
+state '.game.status == "lost" and .ai_tick > 0' >/dev/null
+shot 07b-final-score
+before="$(jq -c . "$save")"
+key space
+key Return
+wait_for 'replay returns to the map' game_is_visible
+[[ "$(jq -c . "$save")" == "$before" ]] || { echo 'FAIL: replay overwrote result'; exit 1; }
+key u
+wait_for 'replay accepts a first trip' state \
+  '.game.turn == 1 and .game.status == "playing" and .game.actors[0].location == "university" and .game.actors[0].specimen == "amoeba"'
+shot 07c-replay
 stop_game
 
 # The graphical client now uses the real Elixir host over verified loopback TLS.
@@ -255,5 +288,5 @@ key F5
 wait_for 'viewport navigation state saved from memory' test -s "$scratch/configured.json"
 [[ "$(jq -c . "$scratch/configured.json")" == "$before" ]] || { echo 'FAIL: viewport navigation changed saved game'; exit 1; }
 stop_game
-printf '%s\n' 'PASS: real Bevy input, offline save/reload, native rival, loopback TLS command and resume; all settings tabs, presentation persistence and configured baseline rival.' \
+printf '%s\n' 'PASS: real Bevy input, offline save/reload, guide, loss and replay, native rival, loopback TLS command and resume, all settings tabs, presentation persistence and configured baseline rival.' \
   'Scope: 1440x960 X11 journey plus 1280x720 layout screenshots; not a frame-rate, art-quality or accessibility certification.' | tee "$out/receipt.txt"

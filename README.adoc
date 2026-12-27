@@ -46,10 +46,18 @@ and may take substantially longer than later launches. For code iteration,
 debug/software-renderer timings as hardware release performance claims.
 
 Choose a specimen and scenario, then a district and action. Travel spends ATP.
-Nutrition and stress affect growth and the next cycle's energy. Space ends your
-turn; F5 saves and F9 loads. Accepted solo commands autosave. Escape opens the
-menu. M toggles the procedural soundtrack. The client accepts `--package FILE`
-for validated UMS content.
+Nutrition and stress affect growth and the next cycle's energy. Press F1 for
+the field guide, objective hints and notes from the last cycle. Use the letters
+on the map to travel, the left and right arrows to turn action pages and 1–5
+to pick an action or answer an encounter. Space ends your turn.
+
+F5 saves and F9 loads. Accepted solo commands autosave. Escape closes the guide
+or toggles the menu. M toggles the procedural soundtrack. The client accepts
+`--package FILE` for validated UMS content.
+
+At the end of a solo game, compare the two cells and press Enter to try the
+same challenge again. You can still recover the previous ending with F9 until
+you take an action or save. Choose another life returns to specimen selection.
 
 == Multiplayer
 

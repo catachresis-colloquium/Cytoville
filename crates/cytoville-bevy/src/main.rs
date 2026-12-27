@@ -10,7 +10,7 @@ use cytoville_bevy::network;
 use cytoville_core::{Command as GameCommand, Content, actions, rules, turn};
 use cytoville_runtime::Runtime;
 use enaction_time::FixedStep;
-use std::{path::PathBuf, time::Instant};
+use std::{path::PathBuf, sync::Arc, time::Instant};
 mod art;
 mod city;
 mod local;
@@ -26,7 +26,7 @@ const MINT: Color = Color::srgb(0.36, 0.9, 0.68);
 static FONT: std::sync::OnceLock<Handle<Font>> = std::sync::OnceLock::new();
 #[derive(Resource)]
 struct Session {
-    runtime: Runtime,
+    runtime: Arc<Runtime>,
     network: Option<network::Network>,
     local: local::Queue,
     menu: bool,
@@ -46,11 +46,14 @@ struct Session {
     smoke_until: Option<Instant>,
     name_edit: Option<String>,
     inspect: bool,
+    guide: bool,
 }
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 enum Screen {
     Selection,
     Game,
+    Guide,
+    Results,
     Settings(settings::Tab),
 }
 #[derive(Component)]
@@ -68,6 +71,8 @@ type ScrollContainers<'w, 's> = Query<
 >;
 #[derive(Component)]
 struct CellPulse;
+#[derive(Component)]
+struct Activity;
 #[derive(Component)]
 struct Enabled(bool);
 #[derive(Resource)]
@@ -98,6 +103,8 @@ enum Click {
     Pigment,
     Rename,
     Inspect,
+    Guide,
+    Replay,
     Game(GameCommand),
 }
 fn text(value: impl Into<String>, size: f32, color: Color) -> impl Bundle {
@@ -239,7 +246,11 @@ fn main() {
     let mut app = App::new();
     let plugins = DefaultPlugins.set(WindowPlugin {
         primary_window: Some(Window {
-            title: "CYTOVILLE · Biofilm Metropolis".into(),
+            title: concat!(
+                "CYTOVILLE · Biofilm Metropolis · ",
+                env!("CARGO_PKG_VERSION")
+            )
+            .into(),
             resolution: (1440, 960).into(),
             desired_maximum_frame_latency: if args.contains(&"--low-latency-probe".into()) {
                 std::num::NonZero::new(1)
@@ -263,7 +274,7 @@ fn main() {
         .init_resource::<city::Motion>()
         .insert_resource(user_settings)
         .insert_resource(Session {
-            runtime,
+            runtime: Arc::new(runtime),
             network,
             local: local_work.clone(),
             menu,
@@ -283,6 +294,7 @@ fn main() {
             visual_phase: 0.0,
             name_edit: None,
             inspect: false,
+            guide: false,
             smoke_until,
         })
         .add_systems(
@@ -311,6 +323,7 @@ fn main() {
                 settings::apply,
                 settings::poll_research,
                 render,
+                activity,
                 scroll_screen,
                 animate,
                 city::animate,
@@ -387,8 +400,8 @@ fn start_game(content: Content, difficulty: usize, seed: u32) -> Result<Runtime,
 fn read_resume_ticket(path: &str) -> Result<(String, serde_json::Value), String> {
     let bytes =
         std::fs::read(path).map_err(|e| format!("cannot read the resume file {path}: {e}"))?;
-    let ticket: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("{path} is not a resume file: {e}"))?;
+    let ticket: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|e| format!("{path} is not a resume file: {e}"))?;
     let server = ticket["server"]
         .as_str()
         .ok_or_else(|| format!("the resume file {path} names no server"))?;
@@ -418,13 +431,19 @@ fn local_updates(mut s: ResMut<Session>) {
     match s.local.poll() {
         Ok(Some(done)) => {
             s.dirty = true;
+            let new_cycle = s.runtime.game.turn != done.runtime.game.turn;
             s.runtime = done.runtime;
             s.message = if done.manual_save {
                 "Saved".into()
             } else {
                 String::new()
             };
-            if done.travelled {
+            if new_cycle || s.runtime.game.status != "playing" {
+                s.inspect = false;
+                s.page = 0;
+                s.map_message.clear();
+            } else if done.travelled {
+                s.inspect = false;
                 let id = &s.runtime.game.actors[0].location;
                 s.map_message = format!(
                     "Now at {}. Choose an action on the right →",
@@ -460,7 +479,7 @@ fn load(s: &mut Session) -> Result<(), String> {
     })?;
     let rt: Runtime = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     rt.validate()?;
-    s.runtime = rt;
+    s.runtime = Arc::new(rt);
     // A save brings its own content: keep the menu's choices inside its lists.
     if s.specimen >= s.runtime.content.specimen_order.len() {
         s.specimen = 0;
@@ -471,26 +490,39 @@ fn load(s: &mut Session) -> Result<(), String> {
     s.started = true;
     s.menu = false;
     s.page = 0;
+    s.guide = false;
+    s.inspect = false;
+    s.name_edit = None;
+    s.map_message.clear();
+    s.message.clear();
     Ok(())
 }
+// A single, fixed header label gives immediate feedback without destroying
+// the map, its hit targets and the district panel on every submission.
+fn activity(s: Res<Session>, mut labels: Query<&mut Text, With<Activity>>) {
+    let label = if s.local.is_some() {
+        "Saving progress…"
+    } else {
+        "ONE CELL. ONE LIFETIME. A WHOLE CITY."
+    };
+    for mut text in &mut labels {
+        if text.0 != label {
+            text.0 = label.into();
+        }
+    }
+}
 fn command(s: &mut Session, cmd: GameCommand) {
+    if s.runtime.game.status != "playing" || s.menu || !s.started {
+        return;
+    }
     let result = if let Some(net) = &s.network {
         let _timing = performance::Span::new("command_and_autosave_ms");
         net.command(s.runtime.game.revision, &cmd)
     } else {
         start_local(s, Some(cmd))
     };
-    s.message = match result {
-        Ok(()) => {
-            if s.network.is_none() {
-                "Updating your cell and saving progress…".into()
-            } else {
-                String::new()
-            }
-        }
-        Err(e) => e,
-    };
-    s.dirty = true;
+    s.dirty |= result.is_err() || s.network.is_some() || s.name_edit.is_some();
+    s.message = result.err().unwrap_or_default();
 }
 fn interact(
     event: On<Activate>,
@@ -508,6 +540,7 @@ fn interact(
         && matches!(
             click,
             Click::Start
+                | Click::Replay
                 | Click::Continue
                 | Click::Menu
                 | Click::Save
@@ -573,13 +606,22 @@ fn interact(
                 Ok(rt)
             }) {
                 Ok(rt) => {
-                    s.runtime = rt;
+                    s.runtime = Arc::new(rt);
                     s.started = true;
                     s.menu = false;
                     s.page = 0;
+                    s.guide = false;
+                    s.inspect = false;
+                    s.name_edit = None;
+                    s.map_message.clear();
                     s.message.clear();
                 }
                 Err(e) => s.message = e,
+            }
+        }
+        Click::Replay => {
+            if let Err(error) = replay(&mut s) {
+                s.message = error;
             }
         }
         Click::Continue => {
@@ -595,7 +637,13 @@ fn interact(
         Click::Menu => {
             if s.network.is_none() {
                 s.menu = true;
+                s.guide = false;
+                s.name_edit = None;
             }
+        }
+        Click::Guide => {
+            s.name_edit = None;
+            s.guide = !s.guide;
         }
         Click::Page(p) => s.page = p,
         Click::Pattern => {
@@ -635,40 +683,197 @@ fn interact(
             s.page = 0;
         }
         Click::Game(cmd) => {
-            s.page = 0;
-            s.map_message.clear();
-            if let GameCommand::Travel { location } = &cmd {
-                let seat = s.network.as_ref().map(|n| n.seat).unwrap_or(0);
-                let district = s
-                    .runtime
-                    .content
-                    .locations
-                    .get(location)
-                    .map(|l| l.name.clone())
-                    .unwrap_or_else(|| location.clone());
-                if s.runtime.game.actors[seat].location == *location {
-                    s.map_message =
-                        format!("Already at {district}. Choose an action in the district panel →");
-                    s.dirty = true;
-                    return;
-                }
-                command(&mut s, cmd);
-                s.map_message = if s.local.is_some() {
-                    format!("Travelling to {district}…")
-                } else if !s.message.is_empty() {
-                    std::mem::take(&mut s.message)
-                } else if s.network.is_some() {
-                    format!("Travel to {district} requested; waiting for the host.")
-                } else {
-                    format!("Destination: {district}. Choose an action in the district panel →")
-                };
-                s.dirty = true;
-                return;
-            }
-            command(&mut s, cmd);
+            play(&mut s, cmd);
+            return;
         }
     }
     s.dirty = true;
+}
+fn outcome(g: &cytoville_core::Game, seat: usize) -> (&'static str, String) {
+    match g.winner {
+        Some(who) if who == seat => (
+            "You won",
+            "Your cell completed every objective first.".into(),
+        ),
+        Some(_) => (
+            "Rival victory",
+            format!(
+                "{} completed every objective first.",
+                g.actors[1 - seat].name
+            ),
+        ),
+        None if g.multiplayer => (
+            "Draw",
+            "Neither cell finished before the last cycle.".into(),
+        ),
+        None => (
+            "Time ran out",
+            "Your cell still had unfinished objectives.".into(),
+        ),
+    }
+}
+
+fn replay(s: &mut Session) -> Result<(), String> {
+    let game = &s.runtime.game;
+    if s.network.is_some() || game.multiplayer || game.status == "playing" || s.local.is_some() {
+        return Err("Finish this local game before playing again.".into());
+    }
+    let mut fresh = Runtime::new(
+        s.runtime.content.clone(),
+        &game.actors[0].specimen,
+        &game.scenario_id,
+        &game.difficulty,
+        s.seed,
+        false,
+    )?;
+    fresh.configure_rival(s.runtime.rival_settings.clone())?;
+    s.runtime = fresh.into();
+    s.page = 0;
+    s.inspect = false;
+    s.guide = false;
+    s.name_edit = None;
+    s.message.clear();
+    s.map_message.clear();
+    s.dirty = true;
+    Ok(())
+}
+
+fn play(s: &mut Session, cmd: GameCommand) {
+    let g = &s.runtime.game;
+    let seat = s.network.as_ref().map_or(0, |n| n.seat);
+    if s.menu
+        || !s.started
+        || s.guide
+        || s.local.is_some()
+        || g.status != "playing"
+        || g.active != seat
+    {
+        return;
+    }
+    if g.pending_event.is_some() && !matches!(cmd, GameCommand::Choose { .. }) {
+        s.message = "Choose a response to the encounter first.".into();
+        s.dirty = true;
+        return;
+    }
+    s.map_message.clear();
+    if let GameCommand::Travel { location } = &cmd {
+        let Some(district) = s.runtime.content.locations.get(location) else {
+            return;
+        };
+        if g.actors[seat].location == *location {
+            s.inspect = false;
+            s.map_message = format!(
+                "Already at {}. Choose an action on the right →",
+                district.name
+            );
+            s.dirty = true;
+            return;
+        }
+        if s.network.is_some() {
+            s.map_message = format!(
+                "Travel to {} requested. Waiting for the host.",
+                district.name
+            );
+        }
+        s.page = 0;
+    }
+    command(s, cmd);
+}
+
+const DISTRICTS: [(KeyCode, &str, &str); 10] = [
+    (KeyCode::KeyH, "H", "home"),
+    (KeyCode::KeyU, "U", "university"),
+    (KeyCode::KeyS, "S", "solar"),
+    (KeyCode::KeyC, "C", "checkpoint"),
+    (KeyCode::KeyB, "B", "security"),
+    (KeyCode::KeyD, "D", "detritus"),
+    (KeyCode::KeyG, "G", "boutique"),
+    (KeyCode::KeyR, "R", "rift"),
+    (KeyCode::KeyT, "T", "gym"),
+    (KeyCode::KeyF, "F", "diner"),
+];
+
+fn quick_action(s: &mut Session, keys: &ButtonInput<KeyCode>) {
+    let g = &s.runtime.game;
+    let seat = s.network.as_ref().map_or(0, |n| n.seat);
+    if s.menu
+        || !s.started
+        || s.guide
+        || s.local.is_some()
+        || g.status != "playing"
+        || g.active != seat
+    {
+        return;
+    }
+    let c = &s.runtime.content;
+    let a = &g.actors[seat];
+    let index = [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+    ]
+    .iter()
+    .position(|k| keys.just_pressed(*k));
+    if let Some(id) = &g.pending_event {
+        if let Some(choice) = c
+            .events
+            .iter()
+            .find(|e| &e.id == id)
+            .and_then(|e| e.choices.get(index?))
+        {
+            let id = choice.id.clone();
+            if let Some(reason) = turn::choice_lock(a, choice) {
+                s.message = reason;
+                s.dirty = true;
+            } else {
+                play(s, GameCommand::Choose { id });
+            }
+        }
+        return;
+    }
+    if let Some((_, _, id)) = DISTRICTS.iter().find(|(key, _, _)| keys.just_pressed(*key)) {
+        play(
+            s,
+            GameCommand::Travel {
+                location: (*id).into(),
+            },
+        );
+        return;
+    }
+    if s.inspect
+        || (index.is_none()
+            && !keys.just_pressed(KeyCode::ArrowLeft)
+            && !keys.just_pressed(KeyCode::ArrowRight))
+    {
+        return;
+    }
+    let available = actions::list(c, g, seat, &a.location);
+    let last = available.len().div_ceil(5).saturating_sub(1);
+    let page = s.page.min(last);
+    if let Some(i) = index {
+        if let Some(action) = available.get(page * 5 + i) {
+            if let Some(reason) = &action.reason {
+                s.message = reason.clone();
+                s.dirty = true;
+            } else {
+                play(
+                    s,
+                    GameCommand::Act {
+                        id: action.id.clone(),
+                    },
+                );
+            }
+        }
+    } else {
+        s.page = if keys.just_pressed(KeyCode::ArrowRight) {
+            (page + 1).min(last)
+        } else {
+            page.saturating_sub(1)
+        };
+        s.dirty |= s.page != page;
+    }
 }
 fn keyboard(
     keys: Res<ButtonInput<KeyCode>>,
@@ -812,15 +1017,52 @@ fn keyboard(
             s.message = e;
         }
         s.dirty = true;
+        return;
     }
-    if keys.just_pressed(KeyCode::Space) && !s.menu && s.started {
-        command(&mut s, GameCommand::EndTurn);
+    if !s.menu
+        && s.started
+        && (keys.just_pressed(KeyCode::F1) || (s.guide && keys.just_pressed(KeyCode::Escape)))
+    {
+        s.guide = !s.guide;
+        s.dirty = true;
+        return;
+    }
+    if s.guide {
+        return;
+    }
+    if keys.just_pressed(KeyCode::Enter)
+        && !s.menu
+        && s.started
+        && s.network.is_none()
+        && s.runtime.game.status != "playing"
+        && !s.local.is_some()
+    {
+        if let Err(error) = replay(&mut s) {
+            s.message = error;
+            s.dirty = true;
+        }
+        return;
+    }
+    if keys.just_pressed(KeyCode::Space) {
+        play(&mut s, GameCommand::EndTurn);
+        return;
     }
     // On the title screen there is no game to go back to; while saving locally, keep state steady.
     let can_toggle = s.network.is_none() && s.started && !s.local.is_some();
     if keys.just_pressed(KeyCode::Escape) && can_toggle {
         s.menu = !s.menu;
         s.dirty = true;
+        return;
+    }
+    if !keys.any_pressed([
+        KeyCode::ControlLeft,
+        KeyCode::ControlRight,
+        KeyCode::AltLeft,
+        KeyCode::AltRight,
+        KeyCode::SuperLeft,
+        KeyCode::SuperRight,
+    ]) {
+        quick_action(&mut s, &keys);
     }
 }
 fn network_updates(mut s: ResMut<Session>) {
@@ -834,7 +1076,7 @@ fn network_updates(mut s: ResMut<Session>) {
             Ok(state) => {
                 let changed = state.game != s.runtime.game
                     || state.rival_settings != s.runtime.rival_settings;
-                match s.runtime.apply_state(state) {
+                match Arc::make_mut(&mut s.runtime).apply_state(state) {
                     Ok(()) => {
                         s.dirty |= changed;
                         if changed && !s.map_message.is_empty() {
@@ -966,6 +1208,10 @@ fn render(
         Screen::Settings(settings.tab)
     } else if s.menu {
         Screen::Selection
+    } else if s.guide {
+        Screen::Guide
+    } else if s.runtime.game.status != "playing" {
+        Screen::Results
     } else {
         Screen::Game
     };
@@ -1026,7 +1272,7 @@ fn render(
             &mut images,
         )
     };
-    let city_image = (!s.menu).then(|| artwork.get(c, &mut images));
+    let city_image = (screen == Screen::Game).then(|| artwork.get(c, &mut images));
     // Painted organelle icons (`assets/art/organelles/<id>.png`), if any.
     let organelle_icons: Vec<(String, Handle<Image>)> = if s.inspect {
         let total_pages = a.organelles.len().div_ceil(4).max(1);
@@ -1046,7 +1292,6 @@ fn render(
     };
     let lay = art::layout();
     let mk = lay.marker as f32;
-    let plates = city::plates(c);
     commands
         .spawn((
             screen,
@@ -1069,11 +1314,15 @@ fn render(
             })
             .with_children(|head| {
                 head.spawn(text("CYTOVILLE", 32.0, ui_mint));
-                head.spawn(text("ONE CELL. ONE LIFETIME. A WHOLE CITY.", 15.0, ui_ink));
+                head.spawn((Activity, text("ONE CELL. ONE LIFETIME. A WHOLE CITY.", 15.0, ui_ink)));
+                if !s.menu {
+                    let label = if s.guide { "Back · F1" } else { "Field guide · F1" };
+                    head.spawn(button(Click::Guide, true)).with_child(text(label, 15.0, ui_mint));
+                }
                 head.spawn(button(Click::Settings, true))
                     .with_child(text("Settings", 15.0, ui_mint));
                 if !s.menu {
-                    head.spawn(button(Click::Menu, true))
+                    head.spawn(button(Click::Menu, s.network.is_none()))
                         .with_child(text("Menu", 15.0, ui_ink));
                     head.spawn(button(Click::Save, s.network.is_none()))
                         .with_child(text("Save · F5", 15.0, ui_ink));
@@ -1093,12 +1342,12 @@ fn render(
             }
             if s.menu {
                 root.spawn(text(
-                    "A protist life simulation and time-management strategy",
+                    concat!("Life in the biofilm  ·  ", env!("CARGO_PKG_VERSION")),
                     23.0,
                     ui_ink,
                 ));
                 root.spawn(text(
-                    "Develop one cell through its ontogeny. Earn biomass, express organelles and finish your checklist before your rival.",
+                    "Grow from a single cell. Find food, build organelles and finish your checklist before your rival.",
                     17.0,
                     ui_ink,
                 ));
@@ -1225,7 +1474,7 @@ fn render(
                     let scenario = &c.scenarios[&c.scenario_order[s.scenario]];
                     brief.spawn(text(format!("YOUR GOAL · {}", scenario.name), 18.0, ui_mint));
                     brief.spawn(text(
-                        "Complete every objective before the rival cell and before the final cycle. Click a district, then choose an action in its panel. Scroll or use Page Up / Page Down for more.",
+                        format!("{}  ·  F1 opens your field guide during play.", scenario.intro),
                         15.0,
                         ui_ink,
                     ));
@@ -1235,7 +1484,66 @@ fn render(
                 });
                 return;
             }
-            let turns = c.scenarios[&g.scenario_id].turn_limit;
+            let scenario = &c.scenarios[&g.scenario_id];
+            let turns = scenario.turn_limit;
+            if s.guide {
+                root.spawn(text(format!("FIELD GUIDE  /  {}", scenario.name), 25., ui_mint));
+                root.spawn(text(scenario.intro.clone(), 17., ui_ink));
+                root.spawn(text("Click a district or use its letter. Press 1–5 for a listed action or encounter response. Use ← and → to change action pages.", 16., ui_ink));
+                root.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: Val::Px(16.), row_gap: Val::Px(6.), ..default() })
+                    .with_children(|row| {
+                        for (_, key, id) in DISTRICTS {
+                            if let Some(district) = c.locations.get(id) {
+                                row.spawn(text(format!("{key}  {}", district.short), 16., ui_mint));
+                            }
+                        }
+                    });
+                root.spawn(text("Finish encounters before travelling. At home, every 4 unused ATP clears 1 stress at cycle end, up to 20. Aim for 70% nutrition to grow faster. Space ends your cycle.", 16., ui_ink));
+                root.spawn(text("YOUR OBJECTIVES", 18., ui_mint));
+                for q in &scenario.quests {
+                    let done = a.done.contains(&q.id);
+                    root.spawn(text(format!("{}  {}   ·   {}", if done {"✓"} else {"○"}, q.label, q.hint), 16., if done {ui_mint} else {ui_ink}));
+                }
+                root.spawn(text(format!("Next weather  ·  {}   {}", c.weather[&g.forecast].name, c.weather[&g.forecast].blurb), 16., ui_ink));
+                if !g.report.is_empty() {
+                    root.spawn(text("LAST CYCLE  /  FIELD NOTES", 18., ui_mint));
+                    for line in &g.report {
+                        root.spawn(text(line.clone(), 15., ui_ink));
+                    }
+                }
+                root.spawn(button(Click::Guide, true)).with_child(text("Back · F1", 18., ui_mint));
+                return;
+            }
+            if g.status != "playing" {
+                let (title, detail) = outcome(g, seat);
+                root.spawn(text(title, 36., ui_mint));
+                root.spawn(text(format!("{}   ·   Cycle {} of {}   ·   {detail}", scenario.name, g.turn, turns), 18., ui_ink));
+                root.spawn(Node { width: Val::Percent(100.), column_gap: Val::Px(16.), flex_shrink: 0., ..default() })
+                    .with_children(|row| {
+                        for (who, image, side) in [(seat, portrait.clone(), "YOUR CELL"), (1-seat, rival.clone(), "RIVAL")] {
+                            let cell = &g.actors[who];
+                            row.spawn((Node { flex_grow: 1., flex_basis: Val::Px(0.), padding: UiRect::all(Val::Px(16.)), border_radius: BorderRadius::all(Val::Px(14.)), ..column() }, BackgroundColor(ui_panel)))
+                                .with_children(|card| {
+                                    card.spawn(text(format!("{side}  /  {}", cell.name), 19., ui_mint));
+                                    card.spawn((Pickable::IGNORE, CellPulse, UiTransform::default(), ImageNode::new(image), Node { width: Val::Px(112.), height: Val::Px(112.), flex_shrink: 0., ..default() }));
+                                    card.spawn(text(format!("Size {:.1}%   ·   {} biomass earned   ·   {} organelles built", cell.size, cell.total_earned, cell.synthesized), 15., ui_ink));
+                                    for q in &scenario.quests {
+                                        let done = cell.done.contains(&q.id);
+                                        card.spawn(text(format!("{}  {}", if done {"✓"} else {"○"}, q.label), 15., if done {ui_mint} else {ui_ink}));
+                                    }
+                                });
+                        }
+                    });
+                if s.network.is_none() && !g.multiplayer {
+                    root.spawn(Node { column_gap: Val::Px(12.), flex_wrap: FlexWrap::Wrap, ..default() }).with_children(|row| {
+                        row.spawn(button(Click::Replay, true)).with_child(text("Play again · Enter", 20., ui_mint));
+                        row.spawn(button(Click::Menu, true)).with_child(text("Choose another life", 20., ui_ink));
+                    });
+                    root.spawn(text("Play again keeps your specimen, scenario, difficulty and rival settings. Your last save stays until you act or save.", 15., ui_ink));
+                }
+                return;
+            }
+            let plates = city::plates(c);
             let weather = &c.weather[&g.weather].name;
             let forecast = &c.weather[&g.forecast].name;
             root.spawn(text(
@@ -1254,14 +1562,7 @@ fn render(
                 20.0,
                 ui_mint,
             ));
-            if g.status != "playing" {
-                let summary = g
-                    .winner
-                    .map(|i| format!("{} completed the checklist", g.actors[i].name))
-                    .unwrap_or_else(|| "The biofilm exhausted its nutrients".into());
-                let banner = format!("{} · {}", g.status.to_uppercase(), summary);
-                root.spawn(text(banner, 25.0, ui_mint));
-            } else if g.active != seat {
+            if g.active != seat {
                 root.spawn(text("Waiting for the other cell's turn…", 18.0, ui_ink));
             }
             root.spawn(Node {
@@ -1340,7 +1641,7 @@ fn render(
                             Click::Game(GameCommand::Travel {
                                 location: id.clone(),
                             }),
-                            true,
+                            g.active == seat && g.pending_event.is_none(),
                         ))
                         .insert((
                             city::Landmark,
@@ -1373,13 +1674,15 @@ fn render(
                         } else {
                             format!("{cost} ATP")
                         };
-                        let label = format!("{mark}{}\n{sub}", l.short);
+                        let hotkey = DISTRICTS.iter().find(|(_, _, key)| id.as_str() == *key)
+                            .map(|(_, key, _)| format!(" [{key}]")).unwrap_or_default();
+                        let label = format!("{mark}{}{hotkey}\n{sub}", l.short);
                         let label_color = if here { ui_mint } else { ui_ink };
                         map.spawn(button(
                             Click::Game(GameCommand::Travel {
                                 location: id.clone(),
                             }),
-                            true,
+                            g.active == seat && g.pending_event.is_none(),
                         ))
                         .insert((
                             Node {
@@ -1527,16 +1830,16 @@ fn render(
                             .and_then(|v| v.as_str())
                             .unwrap_or("Encounter");
                         panel.spawn(text(prompt, 16.0, ui_ink));
-                        for choice in &event.choices {
+                        for (index, choice) in event.choices.iter().enumerate() {
                             let lock = turn::choice_lock(a, choice);
-                            let note = lock.map(|l| format!(" · {l}")).unwrap_or_default();
-                            let label = format!("{}{note}", choice.label);
+                            let note = lock.as_ref().map(|l| format!(" · {l}")).unwrap_or_default();
+                            let label = if index < 5 { format!("{}. {}{note}", index+1, choice.label) } else { format!("{}{note}", choice.label) };
                             panel
                                 .spawn(button(
                                     Click::Game(GameCommand::Choose {
                                         id: choice.id.clone(),
                                     }),
-                                    lock.is_none(),
+                                    lock.is_none() && g.active == seat,
                                 ))
                                 .with_child(text(label, 15.0, ui_ink));
                         }
@@ -1547,15 +1850,15 @@ fn render(
                         let available = actions::list(c, g, seat, &a.location);
                         let pages = available.len().div_ceil(5).max(1);
                         let page = s.page.min(pages - 1);
-                        for action in available.iter().skip(page * 5).take(5) {
+                        for (index, action) in available.iter().skip(page * 5).take(5).enumerate() {
                             let reason = action
                                 .reason
                                 .as_ref()
                                 .map(|r| format!(" · {r}"))
                                 .unwrap_or_default();
                             let label = format!(
-                                "{}\n{} ATP · {} μg C{reason}",
-                                action.label, action.atp, action.biomass
+                                "{}. {}\n{} ATP · {} μg C{reason}",
+                                index + 1, action.label, action.atp, action.biomass
                             );
                             let color = if action.enabled() {
                                 ui_ink
@@ -1644,12 +1947,14 @@ fn render(
                     })
                     .with_children(|log| {
                         let rival_actor = &g.actors[1 - seat];
-                        let rival_line = format!(
-                            "RIVAL: {} · {} goals · {}",
-                            rival_actor.name,
-                            rival_actor.done.len(),
-                            rival_actor.location
-                        );
+                        let last = g.rival_trail.last().and_then(|id| c.locations.get(id));
+                        let whereabouts = if let Some(last) = last.filter(|_| !g.multiplayer && seat == 0) {
+                            format!("last visited {}", last.short)
+                        } else {
+                            c.locations[&rival_actor.location].short.clone()
+                        };
+                        let rival_line = format!("RIVAL  {} · {}/{} goals · {whereabouts}",
+                            rival_actor.name, rival_actor.done.len(), scenario.quests.len());
                         log.spawn(text(rival_line, 15.0, ui_mint));
                         for line in g.log.iter().rev().take(4) {
                             log.spawn(text(line, 13.0, ui_ink));
@@ -1833,7 +2138,7 @@ mod tests {
         let before = serde_json::to_value(&runtime).unwrap();
         let mut app = App::new();
         app.insert_resource(Session {
-            runtime,
+            runtime: Arc::new(runtime),
             network: None,
             local: local::Queue::default(),
             menu: true,
@@ -1852,6 +2157,7 @@ mod tests {
             smoke_until: None,
             name_edit: None,
             inspect: false,
+            guide: false,
         })
         .init_resource::<settings::Settings>()
         .init_resource::<Assets<Image>>()
@@ -1909,7 +2215,7 @@ mod tests {
             assert_eq!(scroll.y, expected_y);
         }
         assert_eq!(
-            serde_json::to_value(&app.world().resource::<Session>().runtime).unwrap(),
+            serde_json::to_value(app.world().resource::<Session>().runtime.as_ref()).unwrap(),
             before,
             "presentation and next-game choices must not mutate the current game"
         );
@@ -1999,7 +2305,7 @@ mod tests {
             .unwrap();
         assert_eq!(scroll.y, 0.0, "changing screens resets the action panel");
         assert_eq!(
-            serde_json::to_value(&app.world().resource::<Session>().runtime).unwrap(),
+            serde_json::to_value(app.world().resource::<Session>().runtime.as_ref()).unwrap(),
             before,
             "scroll and inspection changes preserve the authoritative game"
         );
@@ -2035,7 +2341,7 @@ mod tests {
         );
         let mut app = App::new();
         app.insert_resource(Session {
-            runtime,
+            runtime: Arc::new(runtime),
             network: None,
             local: queue.clone(),
             menu: false,
@@ -2054,6 +2360,7 @@ mod tests {
             smoke_until: None,
             name_edit: None,
             inspect: false,
+            guide: false,
         })
         .init_resource::<Time>()
         .init_resource::<settings::Settings>()
@@ -2081,7 +2388,10 @@ mod tests {
             session.visual_phase > 0.5,
             "pending I/O stopped animation updates"
         );
-        assert_eq!(serde_json::to_value(&session.runtime).unwrap(), before);
+        assert_eq!(
+            serde_json::to_value(session.runtime.as_ref()).unwrap(),
+            before
+        );
         assert!(!session.menu);
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
@@ -2095,7 +2405,10 @@ mod tests {
         assert!(!queue.is_some());
         let session = app.world().resource::<Session>();
         assert_eq!(session.message, "fixture write failure");
-        assert_eq!(serde_json::to_value(&session.runtime).unwrap(), before);
+        assert_eq!(
+            serde_json::to_value(session.runtime.as_ref()).unwrap(),
+            before
+        );
     }
 
     #[test]
@@ -2112,7 +2425,7 @@ mod tests {
         .unwrap();
         let before = serde_json::to_value(&runtime).unwrap();
         app.insert_resource(Session {
-            runtime,
+            runtime: Arc::new(runtime),
             network: None,
             local: local::Queue::default(),
             menu: false,
@@ -2131,6 +2444,7 @@ mod tests {
             smoke_until: None,
             name_edit: None,
             inspect: false,
+            guide: false,
         })
         .insert_resource(settings::Settings {
             open: true,
@@ -2154,7 +2468,7 @@ mod tests {
             .press(KeyCode::Space);
         app.update();
         assert_eq!(
-            serde_json::to_value(&app.world().resource::<Session>().runtime).unwrap(),
+            serde_json::to_value(app.world().resource::<Session>().runtime.as_ref()).unwrap(),
             before
         );
         app.world_mut()
@@ -2191,7 +2505,8 @@ mod tests {
                 7,
                 false,
             )
-            .unwrap(),
+            .unwrap()
+            .into(),
             network: None,
             local: local::Queue::default(),
             menu: false,
@@ -2210,6 +2525,7 @@ mod tests {
             smoke_until: None,
             name_edit: Some("Cell".into()),
             inspect: false,
+            guide: false,
         });
         app.init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<settings::Settings>()
@@ -2233,7 +2549,7 @@ mod tests {
 
     fn local(runtime: Runtime, save: PathBuf) -> Session {
         Session {
-            runtime,
+            runtime: Arc::new(runtime),
             network: None,
             local: local::Queue::default(),
             menu: false,
@@ -2252,6 +2568,7 @@ mod tests {
             smoke_until: None,
             name_edit: None,
             inspect: false,
+            guide: false,
         }
     }
 
@@ -2276,6 +2593,85 @@ mod tests {
         Runtime::new(content, "euglena", "fresh-daughter", "standard", 7, false).unwrap()
     }
 
+    #[test]
+    fn a_finished_life_can_be_replayed_without_overwriting_the_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut runtime = new_game(Content::builtin());
+        let mut rival = runtime.rival_settings.clone();
+        rival.name = Some("Rae".into());
+        runtime.configure_rival(rival.clone()).unwrap();
+        let initial = runtime.game.clone();
+        let limit = runtime.content.scenarios[&initial.scenario_id].turn_limit;
+        for _ in 0..limit {
+            if runtime.game.status != "playing" {
+                break;
+            }
+            if let Some(id) = &runtime.game.pending_event {
+                let event = runtime.content.events.iter().find(|e| &e.id == id).unwrap();
+                let choice = event
+                    .choices
+                    .iter()
+                    .find(|choice| turn::choice_lock(&runtime.game.actors[0], choice).is_none())
+                    .unwrap();
+                let command = GameCommand::Choose {
+                    id: choice.id.clone(),
+                };
+                runtime.dispatch(0, &command).unwrap();
+            }
+            runtime.dispatch(0, &GameCommand::EndTurn).unwrap();
+        }
+        assert_eq!(runtime.game.status, "lost");
+        let mut s = local(runtime, dir.path().join("final.json"));
+        save_blocking(&mut s).unwrap();
+        let result = s.runtime.game.clone();
+        play(&mut s, GameCommand::EndTurn);
+        assert!(!s.local.is_some());
+        replay(&mut s).unwrap();
+        assert_eq!(s.runtime.game, initial);
+        assert_eq!(s.runtime.rival_settings, rival);
+        assert!(replay(&mut s).is_err());
+        load(&mut s).unwrap();
+        assert_eq!(s.runtime.game, result);
+    }
+
+    #[test]
+    fn the_result_belongs_to_the_viewing_seat() {
+        let mut game = new_game(Content::builtin()).game;
+        game.status = "lost".into();
+        assert_eq!(outcome(&game, 0).0, "Time ran out");
+        game.multiplayer = true;
+        game.status = "draw".into();
+        assert_eq!(outcome(&game, 1).0, "Draw");
+        game.status = "won".into();
+        game.winner = Some(1);
+        assert_eq!(outcome(&game, 0).0, "Rival victory");
+        assert_eq!(outcome(&game, 1).0, "You won");
+    }
+
+    #[test]
+    fn district_keys_share_one_checkpoint_and_respect_the_guide_and_menu() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = local(new_game(Content::builtin()), dir.path().join("keys.json"));
+        let mut keys = ButtonInput::default();
+        keys.press(KeyCode::KeyU);
+        s.menu = true;
+        quick_action(&mut s, &keys);
+        s.menu = false;
+        s.guide = true;
+        quick_action(&mut s, &keys);
+        assert!(!s.local.is_some());
+        s.guide = false;
+        quick_action(&mut s, &keys);
+        assert!(!s.dirty, "submission must not rebuild the map");
+        quick_action(&mut s, &keys);
+        assert_eq!(s.runtime.game.actors[0].location, "home");
+        let done = s.local.finish().unwrap().unwrap();
+        assert_eq!(done.runtime.game.actors[0].location, "university");
+        assert_eq!(done.runtime.game.revision, s.runtime.game.revision + 1);
+        load(&mut s).unwrap();
+        assert_eq!(s.runtime.game, done.runtime.game);
+    }
+
     /// A save carries its own content. Continuing one made with a smaller content package must
     /// not leave the menu's specimen and scenario choices pointing past its lists (the menu and
     /// "Begin life" index them: Escape after Continue panicked).
@@ -2294,7 +2690,7 @@ mod tests {
         let mut s = local(new_game(small), dir.join("save.json"));
         save_blocking(&mut s).unwrap();
         let builtin = Content::builtin();
-        s.runtime = new_game(builtin.clone());
+        s.runtime = new_game(builtin.clone()).into();
         s.specimen = builtin.specimen_order.len() - 1;
         s.scenario = builtin.scenario_order.len() - 1;
         load(&mut s).unwrap();
@@ -2316,7 +2712,7 @@ mod tests {
         big.specimens.get_mut("euglena").unwrap().blurb =
             "x".repeat(local::MAX_SAVE_BYTES + (1 << 20));
         big.validate().unwrap();
-        s.runtime = new_game(big);
+        s.runtime = new_game(big).into();
         let result = save_blocking(&mut s);
         load(&mut s).expect("the last save still loads");
         assert!(s.runtime.content.specimens["euglena"].blurb.len() < 1024);
@@ -2441,7 +2837,7 @@ mod tests {
         grown.validate().unwrap();
         let mut s = local(grown, dir.join("save.json"));
         assert_eq!(save_blocking(&mut s), Ok(()), "a full game must save");
-        s.runtime = new_game(Content::builtin());
+        s.runtime = new_game(Content::builtin()).into();
         assert_eq!(load(&mut s), Ok(()), "and continue");
         assert_eq!(s.runtime.trace.events.len() as u64, full);
         let _ = std::fs::remove_dir_all(&dir);
@@ -2604,14 +3000,17 @@ mod tests {
         let mut s = local(new_game(Content::builtin()), dir.join("save.json"));
         let mut other = new_game(Content::builtin());
         other.game.revision += 5;
-        s.runtime.game.revision += 3;
+        Arc::make_mut(&mut s.runtime).game.revision += 3;
         save_blocking(&mut s).unwrap();
-        let expected = serde_json::to_value(&s.runtime).unwrap();
+        let expected = serde_json::to_value(s.runtime.as_ref()).unwrap();
         let mut fresh = local(other, dir.join("save.json"));
         fresh.menu = true;
         fresh.started = false;
         load(&mut fresh).unwrap();
-        assert_eq!(serde_json::to_value(&fresh.runtime).unwrap(), expected);
+        assert_eq!(
+            serde_json::to_value(fresh.runtime.as_ref()).unwrap(),
+            expected
+        );
         assert!(!fresh.menu, "Continue leaves the menu");
         assert!(fresh.started, "Continue marks the game started");
         let _ = std::fs::remove_dir_all(&dir);
@@ -2638,7 +3037,7 @@ mod tests {
         events.send(Ok(remote.into_state())).unwrap();
         let mut app = App::new();
         app.insert_resource(Session {
-            runtime,
+            runtime: Arc::new(runtime),
             network: Some(network::Network {
                 send,
                 receive: Mutex::new(receive),
@@ -2663,11 +3062,15 @@ mod tests {
             smoke_until: None,
             name_edit: None,
             inspect: false,
+            guide: false,
         });
         app.add_systems(Update, network_updates);
         app.update();
         let session = app.world().resource::<Session>();
-        assert_eq!(serde_json::to_value(&session.runtime).unwrap(), expected);
+        assert_eq!(
+            serde_json::to_value(session.runtime.as_ref()).unwrap(),
+            expected
+        );
         assert!(!session.dirty, "unchanged game needs no redraw");
     }
 }
