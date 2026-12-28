@@ -865,8 +865,14 @@ impl Artwork {
         let backdrop = crate::art::get(crate::art::BACKDROP);
         if let Some(picture) = &backdrop {
             let fill = picture.cover(W, H);
-            for (to, from) in canvas.0.chunks_exact_mut(4).zip(fill.rgba.chunks_exact(4)) {
-                to.copy_from_slice(&[from[0], from[1], from[2], 255]);
+            for (to, &[r, g, b, _]) in canvas
+                .0
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(fill.rgba.as_chunks::<4>().0)
+            {
+                *to = [r, g, b, 255];
             }
         }
         for y in 0..H {
@@ -1456,14 +1462,16 @@ mod tests {
         // grid style with a route for one pair: normalized endpoints connect it to its nodes,
         // and the rest are curves — using the same custom layout for both draw and travel.
         let content = Content::builtin();
-        let mut layout = crate::art::Layout::default();
-        layout.roads = crate::art::Roads {
-            grid: true,
-            routes: [(
-                "university|home".to_string(),
-                vec![[10., 10.], [50., 60.], [90., 10.]],
-            )]
-            .into(),
+        let layout = crate::art::Layout {
+            roads: crate::art::Roads {
+                grid: true,
+                routes: [(
+                    "university|home".to_string(),
+                    vec![[10., 10.], [50., 60.], [90., 10.]],
+                )]
+                .into(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let scale = map_scale();
@@ -1507,8 +1515,10 @@ mod tests {
 
     #[test]
     fn fallback_node_footprint_uses_drawn_art_when_district_png_is_absent() {
-        let mut layout = crate::art::Layout::default();
-        layout.node_icon = 24;
+        let layout = crate::art::Layout {
+            node_icon: 24,
+            ..Default::default()
+        };
         assert_eq!(node_icon_half_from(true, true, &layout), 12.);
         let district_half = node_icon_half_from(false, true, &layout);
         assert_eq!(district_half, DISTRICT_ICON as f32 / 2.);
@@ -1551,7 +1561,7 @@ mod tests {
         let started = std::time::Instant::now();
         canvas.ground_roads(&long_onscreen, 64.0);
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
-        assert!(canvas.0.chunks_exact(4).any(|p| p[3] == 255));
+        assert!(canvas.0.as_chunks::<4>().0.iter().any(|p| p[3] == 255));
     }
 
     #[test]

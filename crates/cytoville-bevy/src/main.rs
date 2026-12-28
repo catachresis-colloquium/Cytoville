@@ -1169,16 +1169,27 @@ fn art_watch(time: Res<Time>, mut since: Local<f32>, mut s: ResMut<Session>) {
         s.dirty = true;
     }
 }
+/// The image stores `render` draws portraits, the city and organelle icons into.
+#[derive(bevy::ecs::system::SystemParam)]
+struct RenderAssets<'w> {
+    images: ResMut<'w, Assets<Image>>,
+    portraits: ResMut<'w, portrait::Cache>,
+    artwork: ResMut<'w, city::Artwork>,
+    icons: ResMut<'w, art::Icons>,
+}
 fn render(
     mut commands: Commands,
     mut s: ResMut<Session>,
     containers: ScrollContainers,
-    mut images: ResMut<Assets<Image>>,
-    mut portraits: ResMut<portrait::Cache>,
-    mut artwork: ResMut<city::Artwork>,
-    mut icons: ResMut<art::Icons>,
+    assets: RenderAssets,
     settings: Res<settings::Settings>,
 ) {
+    let RenderAssets {
+        mut images,
+        mut portraits,
+        mut artwork,
+        mut icons,
+    } = assets;
     if !s.dirty {
         return;
     }
