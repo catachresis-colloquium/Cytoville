@@ -119,9 +119,8 @@ fn painted(picture: &crate::art::Picture, a: &Appearance) -> Image {
                 _ => false,
             };
             if marked {
-                for c in 0..3 {
-                    square.rgba[k + c] =
-                        ((square.rgba[k + c] as u16 * 11 + body[c] as u16 * 9) / 20) as u8;
+                for (channel, &tint) in square.rgba[k..k + 3].iter_mut().zip(&body) {
+                    *channel = ((*channel as u16 * 11 + tint as u16 * 9) / 20) as u8;
                 }
             }
         }
@@ -310,9 +309,17 @@ mod tests {
             .data
             .unwrap();
         assert_eq!(plain.len(), N * N * 4);
-        assert!(plain.chunks_exact(4).all(|p| p == [255, 255, 255, 255]));
+        assert!(
+            plain
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [255, 255, 255, 255])
+        );
         let tinted = spotted
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| p[1] < 255 && p[3] == 255)
             .count();
         assert!(tinted > 0, "spots must tint the painted portrait");

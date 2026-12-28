@@ -195,7 +195,7 @@ impl Picture {
     pub fn with_opacity(&self, opacity: f32) -> Picture {
         let o = opacity.clamp(0., 1.);
         let mut rgba = self.rgba.clone();
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             px[3] = (px[3] as f32 * o).round() as u8;
         }
         Picture {
@@ -282,8 +282,8 @@ fn load(path: &Path, cap: usize) -> Option<Picture> {
     match frame.color_type {
         png::ColorType::Rgba => rgba.extend_from_slice(src),
         png::ColorType::Rgb => {
-            for p in src.chunks_exact(3) {
-                rgba.extend_from_slice(&[p[0], p[1], p[2], 255]);
+            for &[r, g, b] in src.as_chunks::<3>().0 {
+                rgba.extend_from_slice(&[r, g, b, 255]);
             }
         }
         png::ColorType::Grayscale => {
@@ -292,8 +292,8 @@ fn load(path: &Path, cap: usize) -> Option<Picture> {
             }
         }
         png::ColorType::GrayscaleAlpha => {
-            for p in src.chunks_exact(2) {
-                rgba.extend_from_slice(&[p[0], p[0], p[0], p[1]]);
+            for &[g, a] in src.as_chunks::<2>().0 {
+                rgba.extend_from_slice(&[g, g, g, a]);
             }
         }
         png::ColorType::Indexed => return None,
@@ -1570,13 +1570,14 @@ mod tests {
         };
         let covered = wide.cover(3, 3);
         assert_eq!((covered.w, covered.h, covered.rgba.len()), (3, 3, 36));
-        assert!(covered.rgba.chunks_exact(4).all(|p| p[3] == 255));
+        assert!(covered.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
         let squared = wide.square(4);
         assert_eq!((squared.w, squared.h), (4, 4));
         // 4x2 fits as 4x2, centred: top row and bottom row stay transparent.
-        assert_eq!(squared.rgba[3], 0);
-        assert_eq!(squared.rgba[(1 * 4) * 4 + 3], 255);
-        assert_eq!(squared.rgba[(3 * 4) * 4 + 3], 0);
+        let row_alpha = |row: usize| squared.rgba[row * 4 * 4 + 3];
+        assert_eq!(row_alpha(0), 0);
+        assert_eq!(row_alpha(1), 255);
+        assert_eq!(row_alpha(3), 0);
     }
 
     /// A very narrow backdrop: scaling it whole before cropping would need 4 GiB.
@@ -1589,7 +1590,13 @@ mod tests {
         };
         let out = src.cover(1024, 900);
         assert_eq!((out.w, out.h, out.rgba.len()), (1024, 900, 1024 * 900 * 4));
-        assert!(out.rgba.chunks_exact(4).all(|p| p == [7, 8, 9, 255]));
+        assert!(
+            out.rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [7, 8, 9, 255])
+        );
     }
 
     /// The cropped resize gives the pixels that resizing and then cropping gave.
@@ -2279,8 +2286,11 @@ mod tests {
         let dir = scratch("no-default-art");
         let packs = dir.join("assets/art-packs");
         fs::create_dir_all(&packs).unwrap();
-        assert_eq!(find_asset_dir_in(&[dir.clone()], "assets/art"), None);
-        let found = find_asset_dir_in(&[dir.clone()], "assets/art-packs");
+        assert_eq!(
+            find_asset_dir_in(std::slice::from_ref(&dir), "assets/art"),
+            None
+        );
+        let found = find_asset_dir_in(std::slice::from_ref(&dir), "assets/art-packs");
         assert_eq!(found, Some(packs));
         let _ = fs::remove_dir_all(&dir);
     }

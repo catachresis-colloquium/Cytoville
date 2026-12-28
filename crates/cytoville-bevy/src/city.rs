@@ -11,6 +11,12 @@ const W: usize = 1024;
 const H: usize = 900;
 /// Side, in canvas pixels, of a painted district icon.
 const DISTRICT_ICON: usize = 120;
+/// Pixel operations one road ribbon pass (kerb or surface) may charge, whatever the routes.
+const ROAD_PASS_PIXEL_OPS: f32 = 12_000_000.;
+/// Centre-dash stamps one road draw may make.
+const ROAD_DASH_STAMPS: f32 = 16_000.;
+/// Bounding box, in pixels, of one centre-dash stamp, by the ribbon passes' box rule.
+const ROAD_DASH_BOX: f32 = (2. * 1.6 + 5.) * (0.8 + 5.);
 type Rgba = [u8; 4];
 
 /// A node position the layout file sets (percent of the map), if any.
@@ -660,9 +666,12 @@ impl Canvas {
     /// Roads lying on the isometric ground. A ground circle is a 2:1 ellipse on screen, so
     /// stamping one along each polyline gives a ribbon that foreshortens like a real road. Kerbs,
     /// then surface, then centre dashes, each for all roads at once so junctions merge cleanly.
-    fn ground_roads(&mut self, roads: &[Vec<Vec2>], half: f32) {
-        const MAX_PASS_PIXEL_OPS: f32 = 12_000_000.;
-        const MAX_DASH_STAMPS: f32 = 16_000.;
+    ///
+    /// Returns the pixel operations charged against [`ROAD_PASS_PIXEL_OPS`] and
+    /// [`ROAD_DASH_STAMPS`], each stamp costing its ellipse's bounding box. Those caps bound the
+    /// total whatever the routes, which keeps one frame's road work bounded.
+    fn ground_roads(&mut self, roads: &[Vec<Vec2>], half: f32) -> usize {
+        let mut charged = 0usize;
         let half = half.clamp(0.0, 64.0);
         for (r, color) in [(half + 1.8, [64, 150, 140, 255]), (half, [20, 42, 50, 255])] {
             if r <= 0.0 {
@@ -683,10 +692,10 @@ impl Canvas {
                 }
             }
             let box_area = (2. * r + 5.) * (r + 5.);
-            let max_stamps = (MAX_PASS_PIXEL_OPS / box_area).max(1.) as usize;
+            let max_stamps = (ROAD_PASS_PIXEL_OPS / box_area).max(1.) as usize;
             let step = (r * 0.12)
                 .max(1.2)
-                .max(visible_len * box_area / MAX_PASS_PIXEL_OPS);
+                .max(visible_len * box_area / ROAD_PASS_PIXEL_OPS);
             let mut stamps = 0usize;
             'pass: for (a, b) in clipped {
                 for p in resample(&[a, b], step) {
@@ -697,6 +706,7 @@ impl Canvas {
                     stamps += 1;
                 }
             }
+            charged += (stamps as f32 * box_area) as usize;
         }
         let dash_min = Vec2::splat(-4.);
         let dash_max = Vec2::new(W as f32 + 4., H as f32 + 4.);
@@ -706,7 +716,7 @@ impl Canvas {
             .filter_map(|pair| clip_segment(pair[0], pair[1], dash_min, dash_max))
             .map(|(a, b)| a.distance(b))
             .sum();
-        let dash_step = (dash_len / MAX_DASH_STAMPS).max(1.2);
+        let dash_step = (dash_len / ROAD_DASH_STAMPS).max(1.2);
         let mut dash_stamps = 0usize;
         'dashes: for road in roads {
             let mut walked = 0.0f32;
@@ -723,7 +733,7 @@ impl Canvas {
                         seg_walked += prev.distance(q);
                         prev = q;
                         if (seg_walked / 10.) as i32 % 2 == 0 {
-                            if dash_stamps >= MAX_DASH_STAMPS as usize {
+                            if dash_stamps >= ROAD_DASH_STAMPS as usize {
                                 break 'dashes;
                             }
                             self.ellipse(q, Vec2::new(1.6, 0.8), [150, 205, 195, 210], false);
@@ -734,6 +744,7 @@ impl Canvas {
                 walked += seg_len;
             }
         }
+        charged + (dash_stamps as f32 * ROAD_DASH_BOX) as usize
     }
     fn icon(&mut self, id: &str, at: Vec2, color: Rgba) {
         let dark = [color[0] / 4, color[1] / 4, color[2] / 4, 255];
@@ -865,8 +876,14 @@ impl Artwork {
         let backdrop = crate::art::get(crate::art::BACKDROP);
         if let Some(picture) = &backdrop {
             let fill = picture.cover(W, H);
-            for (to, from) in canvas.0.chunks_exact_mut(4).zip(fill.rgba.chunks_exact(4)) {
-                to.copy_from_slice(&[from[0], from[1], from[2], 255]);
+            for (to, &[r, g, b, _]) in canvas
+                .0
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(fill.rgba.as_chunks::<4>().0)
+            {
+                *to = [r, g, b, 255];
             }
         }
         for y in 0..H {
@@ -1456,14 +1473,16 @@ mod tests {
         // grid style with a route for one pair: normalized endpoints connect it to its nodes,
         // and the rest are curves — using the same custom layout for both draw and travel.
         let content = Content::builtin();
-        let mut layout = crate::art::Layout::default();
-        layout.roads = crate::art::Roads {
-            grid: true,
-            routes: [(
-                "university|home".to_string(),
-                vec![[10., 10.], [50., 60.], [90., 10.]],
-            )]
-            .into(),
+        let layout = crate::art::Layout {
+            roads: crate::art::Roads {
+                grid: true,
+                routes: [(
+                    "university|home".to_string(),
+                    vec![[10., 10.], [50., 60.], [90., 10.]],
+                )]
+                .into(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let scale = map_scale();
@@ -1507,8 +1526,10 @@ mod tests {
 
     #[test]
     fn fallback_node_footprint_uses_drawn_art_when_district_png_is_absent() {
-        let mut layout = crate::art::Layout::default();
-        layout.node_icon = 24;
+        let layout = crate::art::Layout {
+            node_icon: 24,
+            ..Default::default()
+        };
         assert_eq!(node_icon_half_from(true, true, &layout), 12.);
         let district_half = node_icon_half_from(false, true, &layout);
         assert_eq!(district_half, DISTRICT_ICON as f32 / 2.);
@@ -1548,10 +1569,25 @@ mod tests {
                 ]
             })
             .collect();
-        let started = std::time::Instant::now();
-        canvas.ground_roads(&long_onscreen, 64.0);
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
-        assert!(canvas.0.chunks_exact(4).any(|p| p[3] == 255));
+        // The bound is the work charged against the caps, not wall time: a time budget measures
+        // the machine (coverage instrumentation and a parallel suite pushed this past 5 s).
+        let bound = 2. * ROAD_PASS_PIXEL_OPS + ROAD_DASH_STAMPS * ROAD_DASH_BOX;
+        let charged = canvas.ground_roads(&long_onscreen, 64.0) as f32;
+        assert!(charged <= bound, "charged {charged} > bound {bound}");
+        // This input is a worst case: both ribbon passes spend nearly their whole budget, so the
+        // caps, not the input, are what bound it.
+        assert!(
+            charged >= 1.8 * ROAD_PASS_PIXEL_OPS,
+            "worst case only charged {charged}"
+        );
+        assert!(canvas.0.as_chunks::<4>().0.iter().any(|p| p[3] == 255));
+        // Control: the charge follows the input. One short road costs a sliver of the budget.
+        let short =
+            Canvas(vec![0; W * H * 4]).ground_roads(&[vec![Vec2::ZERO, Vec2::X * 40.]], 8.0);
+        assert!(
+            short > 0 && (short as f32) < ROAD_PASS_PIXEL_OPS / 100.,
+            "short road charged {short}"
+        );
     }
 
     #[test]
