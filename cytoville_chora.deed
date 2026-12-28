@@ -1177,6 +1177,10 @@
     ;     scan / gitleaks, rust-secrets and shell-secrets contexts report on
     ;     merge-queue commits; the three scanners stay inline jobs whose names
     ;     are the contexts.
+    ;   scripts/check-identity-matches-repo.sh and its test    GitHub names
+    ;     are case-insensitive: a case-only difference between the forge and
+    ;     the deed is not a finding (the repo is now Cytoville on GitHub);
+    ;     upstream as hyperpolymath/rsr-template-repo#599.
     ;   scripts/validate-template.sh    typechecks a root abi.ipkg (the
     ;     layout canon 2.1.5 asks for, which Cytoville adopted) before
     ;     src/interface/abi.ipkg.
@@ -1293,7 +1297,9 @@
         ".github/workflows/estate-rules.yml"
         ".github/workflows/hypatia-scan.yml"
         ".github/workflows/secret-scanner.yml"
-        "scripts/validate-template.sh")))
+        "scripts/check-identity-matches-repo.sh"
+        "scripts/validate-template.sh"
+        "tests/workflows/check_identity_matches_repo_test.sh")))
   ; provenance — what this repo was minted FROM. Written once, at mint,
   ; by build/just/repo-init.just. Tools that want "what is this repo" read
   ; the rest of the deed; tools that want "where did it come from" read this.
