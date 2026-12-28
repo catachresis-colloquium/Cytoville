@@ -6,8 +6,15 @@
 ;;   * one key per line, value in double quotes, and no double quote inside a value
 ;;     (put anything that needs quoting in build/just/setup-local.sh or a script);
 ;;   * an empty value "" means "use the per-language default";
-;;   * a verb key (build test bench lint fmt fmt-check run deps) replaces the default command.
-;; Canon: hyperpolymath/standards 3-practice/provisioning/PROVISIONING-STANDARD.adoc
+;;   * a verb key (build test bench lint fmt fmt-check run deps) replaces the default command;
+;;   * `:archetype "docs"` is a DECLARATION that the repository holds no code: it is the only
+;;     thing that lets `just quality` accept an N/A verb (scripts/quality-policy.sh), and only while a
+;;     whole-tree scan finds no code. An empty value is inferred, never exempt.
+;;   * a part of the repository that is something else is declared beside
+;;     :archetype:  (workspaces (workspace :path "experiments/x" :archetype "library")).
+;;     `just quality` gates each workspace by what it is; the root's no-code evidence
+;;     excludes exactly those paths. See docs/SETUP.adoc#docs-only.
+;; Canon: metadatastician/standards 3-practice/provisioning/PROVISIONING-STANDARD.adoc
 (praxis-deed
   :schema-version "1.0.0"
   :canonical-name "cytoville-provisioning"
@@ -29,4 +36,7 @@
   :system-deps  ""                   ; OS commands that must exist, space-separated
   ;; What `just ai-setup` and `just opsm` print ("" = the generic line)
   :ai-say-it    ""
-  :opsm-note    "")
+  :opsm-note    ""
+  (tooling
+    (set :paths ("launcher.sh" "scripts/**/*.sh" "tests/**/*.sh" ".github/hooks/**/*.sh" ".github/actions/**/*.sh" "build/just/**/*.sh" "build/container/**/*.sh" ".machine_readable/scripts/**/*.sh" ".machine_readable/coaptation/**/*.sh" ".machine_readable/arrival-pack/**/*.sh" "www/tests/**/*.sh" ".claude/hooks/**/*.sh" "benches/**/*.sh" "features/**/*.sh" "session/**/*.sh") :check "shell")
+    (set :paths ("scripts/**/*.js" "tests/**/*.js") :check "js")))

@@ -56,7 +56,7 @@
 #
 # Exit: 0 = every matched file carries a header; 1 = findings; 2 = usage error.
 #
-# Canon: RSR-SPEC §1.3 (licensing); hyperpolymath/standards 0-canon/rsr.
+# Canon: RSR-SPEC §1.3 (licensing); metadatastician/standards 0-canon/rsr.
 
 set -uo pipefail
 
@@ -86,7 +86,6 @@ ROOT="$(cd "$ROOT" && pwd)"
 
 ok()   { [ "$QUIET" -eq 1 ] || printf '  \033[32mPASS\033[0m  %s\n' "$1"; }
 bad()  { printf '  \033[31mFAIL\033[0m  %s\n' "$1"; }
-warn() { [ "$QUIET" -eq 1 ] || printf '  \033[33mWARN\033[0m  %s\n' "$1"; }
 note() { [ "$QUIET" -eq 1 ] || printf '        %s\n' "$1"; }
 info() { [ "$QUIET" -eq 1 ] || printf '  \033[34minfo\033[0m  %s\n' "$1"; }
 

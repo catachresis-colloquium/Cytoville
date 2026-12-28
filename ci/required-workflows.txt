@@ -16,6 +16,7 @@
 .github/workflows/hypatia-scan.yml
 .github/workflows/lock-sync-gate.yml
 .github/workflows/main-estate-audit.yml
+.github/workflows/mint-drift.yml
 .github/workflows/ossf-best-practices.yml
 .github/workflows/proven-tests.yml
 .github/workflows/quality.yml

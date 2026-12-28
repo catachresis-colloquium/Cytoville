@@ -32,10 +32,12 @@ for _ in $(seq 1 300); do
   sleep 0.1
 done
 if [[ ! -s "$scratch/port" ]]; then cat "$scratch/server.log"; exit 1; fi
-export CYTOVILLE_E2E_SERVER="127.0.0.1:$(cat "$scratch/port")"
+port="$(cat "$scratch/port")"
+CYTOVILLE_E2E_SERVER="127.0.0.1:$port"
 if [[ "${CYTOVILLE_E2E_TLS:-0}" == 1 ]]; then
-  export CYTOVILLE_E2E_SERVER="tls://localhost:$(cat "$scratch/port")"
+  CYTOVILLE_E2E_SERVER="tls://localhost:$port"
 fi
+export CYTOVILLE_E2E_SERVER
 cargo test -p cytoville-bevy --test end_to_end --locked ums_to_elixir -- --ignored --nocapture
 if [[ "${CYTOVILLE_E2E_TLS:-0}" == 1 ]]; then
   env -u CYTOVILLE_CA_CERT cargo test -p cytoville-bevy --test end_to_end --locked rejects_untrusted_tls -- --ignored --nocapture

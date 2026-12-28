@@ -10,9 +10,9 @@ band = "green"
 proposed-action = "none — the descriptile self-model coapts with the contractile set-point within tolerance."
 
 [coverage]
-clauses-total = 54
+clauses-total = 55
 descriptile-witnessed = 2
-probe-deferred-to-hunt = 28
+probe-deferred-to-hunt = 29
 must-trust-unmeasured-gaps = 0
 note = "Yard sees descriptile evidence only; probe-deferred obligations need a Hunt-tier run for a full hard-gate."
 
@@ -21,7 +21,7 @@ grade = "boolean_gate / boolean_gate_provenance"
 witnessed = 1
 refuted = 0
 unmeasured-gaps = 0
-probe-deferred = 28
+probe-deferred = 29
 gate = "pass"
 
 [reading.adjust]
@@ -57,6 +57,7 @@ must.spdx-headers = "probe-deferred"
 must.toolchain-matches-language = "probe-deferred"
 must.security-policy = "probe-deferred"
 must.repo-deed = "probe-deferred"
+must.internal-links-resolve = "probe-deferred"
 must.governance-docs = "probe-deferred"
 must.machine-readable-dir = "probe-deferred"
 must.contractiles-complete = "probe-deferred"
@@ -100,5 +101,5 @@ bust.sync-drift-between-repos = "latent"
 bust.contractile-parse-error = "latent"
 
 [provenance]
-contractiles = "intend@0a8c77bbc235 must@dea486845687 trust@38dd5523d1fe adjust@c12e7234cfc3 dust@f427bd935f94 bust@e0f3d7e14799"
-descriptiles = "deed@9bdbbc8e6e1e anchor@09e36d617a30"
+contractiles = "intend@5d80b49c02ea must@f1b465c17736 trust@38dd5523d1fe adjust@c12e7234cfc3 dust@f427bd935f94 bust@e0f3d7e14799"
+descriptiles = "deed@1128909e52fb anchor@09e36d617a30"

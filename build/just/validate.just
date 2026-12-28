@@ -22,6 +22,7 @@ validate-rsr:
     ls *_chora.deed >/dev/null 2>&1 || MISSING="$MISSING repo-deed (*_chora.deed)"
     # .a2ml is retired: a repo carrying one is non-conformant, whatever else holds.
     bash scripts/check-no-a2ml.sh . >/dev/null || MISSING="$MISSING no-a2ml(run scripts/check-no-a2ml.sh)"
+    bash scripts/check-internal-links.sh . >/dev/null || MISSING="$MISSING internal-links(run scripts/check-internal-links.sh)"
     for f in docs/legal/EXHIBIT-A-ETHICAL-USE.txt docs/legal/EXHIBIT-B-QUANTUM-SAFE.txt LICENSES/MPL-2.0.txt; do
         [ -f "$f" ] || MISSING="$MISSING $f"
     done
@@ -53,17 +54,34 @@ validate-rsr:
         want() {
             [ "$(field "$1" "$2")" = "$3" ] || MISSING="$MISSING $DEED:$1:$2"
         }
-        [ -n "$(field "" repo-uuid)" ] || MISSING="$MISSING $DEED:repo-uuid"
-        # CLADE-003/006 on the deed: a closed code set, and the code must agree
-        # with its name. UNASSIGNED fails on purpose: an unchosen clade must
-        # never be mistakable for a chosen one.
-        case "$(field clade primary)|$(field clade primary-name)" in
-            "fv|Formal Verification & Proofs"|"nl|Nextgen Languages"|"rm|Repo Management & Tooling"|\
-            "gv|Governance & Standards"|"db|Databases"|"ap|Applications"|"ix|Infrastructure & Cloud"|\
-            "dx|Developer Ecosystem"|"pt|Protocols & Interop"|"ax|AI & Neurosymbolic"|\
-            "gm|Games & Interactive"|"sc|Security") ;;
-            *) MISSING="$MISSING $DEED:clade(primary/primary-name unset or mismatched)" ;;
-        esac
+        # Identity is the chora (standards A1, rulings R4, U1 to U4, V1, Q2): one
+        # :repo-uuid on the deed header, minted once from the repo's birth path
+        # and carried as #uuid"<lowercase v8 id>" (or the computed #u8 form).
+        # A v5 id (v5-identity) or a #u5 literal (u5-identity) in :repo-uuid or
+        # :beholding-chora is an error in every mode (A1 v0.4.5 T30). The rule
+        # lives in scripts/check-identity.sh, tested by
+        # tests/workflows/check_identity_test.sh and run in estate-rules.yml.
+        IDENT_OUT="$(bash scripts/check-identity.sh "$DEED" 2>&1)" || {
+            printf "%s\n" "$IDENT_OUT"
+            MISSING="$MISSING $DEED:identity-literals(see above)"
+        }
+        bash scripts/deed-field.sh --has "$DEED" identity || MISSING="$MISSING $DEED:(identity)"
+        [ -n "$(field identity primary-forge)" ] || MISSING="$MISSING $DEED:identity:primary-forge"
+        # Clade placements are identity facts, never the id and never an edict
+        # (standards A1 §11, ruling W10): no clause and no prefixed name are
+        # required. A clade that IS declared must still be one of the 12 and agree
+        # with its name, so a placement cannot point at the wrong shelf.
+        if bash scripts/deed-field.sh --has "$DEED" clade; then
+            case "$(field clade primary)|$(field clade primary-name)" in
+                "fv|Formal Verification & Proofs"|"nl|Nextgen Languages"|"rm|Repo Management & Tooling"|\
+                "gv|Governance & Standards"|"db|Databases"|"ap|Applications"|"ix|Infrastructure & Cloud"|\
+                "dx|Developer Ecosystem"|"pt|Protocols & Interop"|"ax|AI & Neurosymbolic"|\
+                "gm|Games & Interactive"|"sc|Security") ;;
+                "UNASSIGNED|UNASSIGNED"|"|")
+                    echo "NOTE: $DEED (clade …) names no clade; it is optional, so choose one or delete the clause." ;;
+                *) MISSING="$MISSING $DEED:clade(primary/primary-name not one of the 12, or they disagree)" ;;
+            esac
+        fi
         # CLADE-004/005: the lifecycle phase is a closed set.
         case "$(field status phase)" in
             reserved|incubating|active|dormant|merged|superseded|archived|extinct) ;;
@@ -74,7 +92,9 @@ validate-rsr:
             *) MISSING="$MISSING $DEED:maturity:level" ;;
         esac
         # The ecosystem clause names the repo the deed's header names.
-        [ "$(field ecosystem project)" = "$(field "" canonical-name)" ] \
+        # Both empty would compare equal; an identity must be present.
+        [ -n "$(field "" canonical-name)" ] \
+            && [ "$(field ecosystem project)" = "$(field "" canonical-name)" ] \
             || MISSING="$MISSING $DEED:ecosystem:project"
         want meta axis-1 "must > intend > like"
         want meta axis-2 "corrective > adaptive > perfective"
@@ -109,12 +129,17 @@ validate-state:
     if [ -n "$DEED" ] && bash scripts/deed-field.sh --has "$DEED" status; then
         phase=$(bash scripts/deed-field.sh "$DEED" status phase || true)
         level=$(bash scripts/deed-field.sh "$DEED" maturity level || true)
-        if [ -n "$phase" ] && [ -n "$level" ]; then
-            echo "$DEED: valid (phase $phase, maturity $level)"
-        else
-            echo "$DEED: INVALID (needs (status :phase …) and (maturity :level …))"
-            exit 1
-        fi
+        # The same closed sets validate-rsr enforces (CLADE-004/005): a
+        # misspelt phase or level is not a state.
+        case "$phase" in
+            reserved|incubating|active|dormant|merged|superseded|archived|extinct) ;;
+            *) echo "$DEED: INVALID (status :phase '$phase' is not one of reserved|incubating|active|dormant|merged|superseded|archived|extinct)"; exit 1 ;;
+        esac
+        case "$level" in
+            experimental|alpha|beta|production|lts) ;;
+            *) echo "$DEED: INVALID (maturity :level '$level' is not one of experimental|alpha|beta|production|lts)"; exit 1 ;;
+        esac
+        echo "$DEED: valid (phase $phase, maturity $level)"
     else
         echo "No repo state found: the repo deed has no (status …) clause"
         exit 1
@@ -203,3 +228,14 @@ validate-ai-install:
 # Full validation suite
 validate: validate-rsr validate-state validate-ai-install
     @echo "All validations passed!"
+
+# CI gate drift (stage 1). The deed's (ci-gate …) clause must equal this repo's
+# suite profile at the commit pinned in .github/workflows/ci-gate.yml. It fails
+# closed (a missing profile, no clause, two pins or any difference). Needs bun,
+# curl and network; offline, set CI_GATE_PROFILE_FILE and CI_GATE_DEED_LINT to
+# local files. The same script as .github/workflows/ci-gate-drift.yml; the prose
+# is in .github/workflows/README.adoc, "Mint emission and drift (stage 1)".
+
+# Fail unless the deed's (ci-gate …) clause equals the suite profile at the pinned commit
+ci-gate-drift:
+    bash scripts/ci-gate-drift.sh check

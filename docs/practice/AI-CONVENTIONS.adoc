@@ -21,7 +21,7 @@ Per-tool config files (.cursorrules, .clinerules, etc.) reference this document.
 
 === License
 
-Per estate policy (hyperpolymath/standards `LICENCE-POLICY.adoc` Rule 1 + Addendum A8):
+Per estate policy (metadatastician/standards `LICENCE-POLICY.adoc` Rule 1 + Addendum A8):
 
 - Code / config / scripts: `SPDX-License-Identifier: MPL-2.0`.
 - Prose docs (`*.adoc`, `*.md` narrative): `SPDX-License-Identifier: CC-BY-SA-4.0`.
@@ -69,24 +69,34 @@ State, metadata, anchor and policy facts are clauses of the repo deed
 |===
 | Banned | Use Instead
 
-|  |
-| Node.js / npm / bun |
+| TypeScript | AffineScript (new application code; permitted only where AffineScript cannot reach)
+| ReScript | AffineScript
 | Go | Rust
 | Python | Julia / Rust
+| Nix | Guix
 |===
+
+JavaScript runs on Bun first, then Deno, pnpm and npm (last resort), from one
+`package.json` that carries every runtime's lock, all written by `js-runtimes regen`
+(`metadatastician/standards` `3-practice/LANGUAGE-POLICY.adoc` §1.3–§1.4). Bun and Deno are not
+banned; `package-lock.json` stays refused. A zero-dependency package carries no lock at all (§1.4).
 
 
 === Container Standard
 
+Applies only if this repo builds a container (it has a `build/container/` module or a Containerfile). A repo without one has nothing to follow here.
+
 - Runtime: **Podman** (never Docker).
 - File: **Containerfile** (never Dockerfile).
-- Base images: `cgr.dev/chainguard/wolfi-base:latest` or `cgr.dev/chainguard/static:latest`.
+- Base images: `cgr.dev/chainguard/wolfi-base` or `cgr.dev/chainguard/static`, pinned by digest (`@sha256:<digest>`); a tag is not a pin.
 
 === ABI/FFI Standard
 
+Applies only if this repo carries an ABI/FFI seam (a `src/interface/` directory). Archetype minting may prune it; a repo without it has nothing to follow here.
+
 - ABI definitions: **Idris2** with dependent types (`src/interface/Abi/`).
-- FFI implementation: **Zig** with C ABI compatibility (`ffi/zig/`).
-- Generated C headers: `generated/abi/`.
+- FFI implementation: **Zig** with C ABI compatibility (`src/interface/ffi/`).
+- Generated C headers: `src/interface/generated/`.
 
 === Build System
 

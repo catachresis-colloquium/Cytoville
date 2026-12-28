@@ -57,6 +57,14 @@ info:
     @echo "Recipes: $(just --summary | wc -w)"
     @d=$(bash scripts/deed-field.sh --find . 2>/dev/null) && bash scripts/deed-field.sh "$d" status phase | xargs -I{} echo "Phase: {}" || true
 
+# Upgrade a minted repo to a newer template commit (three-way; DRY RUN unless --apply).
+#   just upgrade --template ../cytoville            # plan only, writes nothing
+#   just upgrade --template ../cytoville --apply    # branch + one commit, never pushed
+#   just upgrade --rollback
+# See docs/proposals/template-upgrade.adoc. Needs the template's FULL history.
+upgrade *ARGS:
+    bash scripts/upgrade-mint.sh {{ARGS}}
+
 # Run Invariant Path overlay tools for this repository
 invariant-path *ARGS:
     ./scripts/invariant-path.sh {{ARGS}}
@@ -206,7 +214,7 @@ crg-badge:
       F) color="critical" ;; \
       *) color="lightgrey" ;; \
     esac; \
-    echo "[![CRG $grade](https://img.shields.io/badge/CRG-$grade-$color?style=flat-square)](https://github.com/hyperpolymath/standards/tree/main/component-readiness-grades)"
+    echo "[![CRG $grade](https://img.shields.io/badge/CRG-$grade-$color?style=flat-square)](https://github.com/metadatastician/standards/tree/main/component-readiness-grades)"
 
 # Run the full merge-requirement test suite (ALL categories)
 # Per STANDING rule: P2P + E2E + aspect + execution + lifecycle + bench
@@ -230,29 +238,28 @@ test-all: test e2e aspect bench readiness
 # either wired up (the julia-library archetype wires fmt/fmt-check/lint with
 # scripts/julia-quality.jl) or removed from this recipe deliberately — never
 # echoed over.
+#
+# The policy lives in scripts/quality-policy.sh (repo-owned; the vendored provisioning
+# engine carries no policy). It reads each verb's typed `PROVISION-RESULT` line, and the
+# ONE exemption is a typed, declared one: a repository with no code at all may have verbs
+# report N/A only if its provisioning deed DECLARES `:archetype "docs"` AND a whole-tree
+# scan finds no code. Declared `(workspaces (workspace :path … :archetype …))` are gated
+# one by one. See docs/SETUP.adoc#docs-only.
 quality:
+    @bash scripts/quality-policy.sh
+
+# File hygiene: yaml/toml parse, merge markers, large files, editorconfig.
+# Replaces the retired pre-commit hooks (no hosted pre-commit.ci; CI runs these
+# via just). Fails closed when yq or editorconfig-checker is missing.
+hygiene:
     #!/usr/bin/env bash
-    set -uo pipefail
-    rc=0
-    for verb in fmt-check lint test; do
-        echo ""
-        echo "── ${verb} ──"
-        out="$(just "${verb}" 2>&1)"; st=$?
-        printf '%s\n' "$out"
-        if [ "$st" -ne 0 ]; then
-            echo "FAIL: '${verb}' exited ${st}" >&2
-            rc=1
-            continue
-        fi
-        if printf '%s\n' "$out" | grep -q 'N/A for'; then
-            echo "FAIL: '${verb}' ran nothing — N/A for every detected language." >&2
-            echo "      N/A is not a pass: wire the verb for this language, or drop" >&2
-            echo "      it from the 'quality' recipe on purpose." >&2
-            rc=1
-        fi
-    done
-    [ "$rc" -eq 0 ] && echo "" && echo "All quality checks ran and passed."
-    exit "$rc"
+    set -euo pipefail
+    cd "{{justfile_directory()}}"
+    command -v editorconfig-checker >/dev/null 2>&1 || {
+        echo "FAIL: editorconfig-checker not installed (https://github.com/editorconfig-checker/editorconfig-checker/releases, v4.0.2 as in quality.yml)" >&2; exit 1; }
+    bash scripts/check-hygiene.sh .
+    editorconfig-checker -disable-indent-size
+    echo "editorconfig: clean"
 
 # Fix all auto-fixable issues [reversible: git checkout]
 fix: fmt
@@ -358,6 +365,10 @@ validate-repo-map:
     rm -f "$before"
     echo "repository map: up to date"
 
+# Fail if a tracked .adoc/.md links to a missing file, or a deed-registered document id no longer resolves
+check-internal-links:
+     scripts/check-internal-links.sh .
+
 # Fail if CLAUDE.md's generated region drifted from the deed or was hand-edited
 validate-claude-md:
     @bash .machine_readable/arrival-pack/verify.sh
@@ -377,6 +388,45 @@ coapt-reanchor:
 # Fail if the committed coaptation receipt drifted from the contractiles/descriptiles
 validate-coapt:
     @bash .machine_readable/coaptation/verify.sh
+
+# Exact mint-drift gate: replay the mint at the deed's template pin and diff
+# this tree against it (scripts/check-mint-drift.sh). TEMPLATE is an existing
+# checkout holding the pin; empty fetches the pin alone into a temporary
+# directory. Fails closed: a missing tool or an unfetchable pin is exit 2, never
+# a skip.
+drift template="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "{{justfile_directory()}}"
+    missing=""
+    for t in git just rustc nickel yq bun jq curl; do
+        command -v "$t" >/dev/null 2>&1 || missing="$missing $t"
+    done
+    command -v sha1sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 \
+        || command -v openssl >/dev/null 2>&1 || missing="$missing sha1sum|shasum|openssl"
+    if [ -n "$missing" ]; then
+        echo "drift: FAIL: the mint replay needs:$missing (.github/workflows/mint-drift.yml installs each at a pinned, verified version)" >&2
+        exit 2
+    fi
+    deed="$(bash scripts/deed-field.sh --find .)"
+    pin="$(bash scripts/deed-field.sh "$deed" provenance template-commit)"
+    slug="$(bash scripts/deed-field.sh "$deed" provenance template-repo)"
+    [[ "$pin" =~ ^[0-9a-f]{40}$ ]] || { echo "drift: FAIL: (provenance :template-commit) is '$pin', not a commit" >&2; exit 2; }
+    tdir="{{template}}"
+    if [ -z "$tdir" ]; then
+        tdir="$(mktemp -d)"
+        trap 'rm -rf "$tdir"' EXIT
+        git -c init.defaultBranch=main init -q "$tdir"
+        if ! git -C "$tdir" fetch -q --depth=1 "https://github.com/${slug}.git" "$pin"; then
+            echo "drift: FAIL: cannot fetch ${slug}@${pin}" >&2
+            exit 2
+        fi
+        # The replay clones this checkout and looks the pin up in its
+        # branches, so the pin must be a branch tip, not a bare FETCH_HEAD.
+        git -C "$tdir" update-ref refs/heads/main "$pin"
+        git -C "$tdir" symbolic-ref HEAD refs/heads/main
+    fi
+    exec bash scripts/check-mint-drift.sh "$tdir" .
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # DOCUMENTATION
@@ -766,3 +816,13 @@ uncloak:
     else
         echo "Use 'ls -a' to view dotfiles on this OS."
     fi
+
+# Repair .github/workflows/actions.lock after a Dependabot github-actions bump.
+# Dependabot rewrites `uses:` in the workflow YAML but cannot touch the lock, so
+# the Lock Sync Gate goes red. This resolves each new ref (git ls-remote, peeled
+# commit for annotated tags), rewrites the lock, and re-validates with
+# scripts/check-lock-sync.sh. Fails loudly (lock untouched) on anything it cannot
+# resolve. Run it on the Dependabot branch, then commit with a SIGNED commit.
+lock-sync-fix:
+    ./scripts/lock-sync-fix.sh
+    ./scripts/check-lock-sync.sh

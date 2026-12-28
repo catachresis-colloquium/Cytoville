@@ -16,10 +16,10 @@ T="$work/template"; mkdir -p "$T"; printf 'x\n' > "$T/f"
 g -C "$T" init -q -b main; g -C "$T" add -A; g -C "$T" commit -q -m t
 PIN=$(g -C "$T" rev-parse HEAD)
 mkdir -p "$work/bin"
-cat > "$work/bin/just" <<'JUST_FIXTURE'
+cat > "$work/bin/just" <<'FAKE_JUST'
 #!/usr/bin/env bash
 printf '%s|%s\n' "${RSR_PACKAGE_UUID:-}" "${RSR_MINT_REPLAY:-}" > .env-probe
-JUST_FIXTURE
+FAKE_JUST
 chmod +x "$work/bin/just"
 replay() { PATH="$work/bin:$PATH" bash "$repo/scripts/replay-mint.sh" "$T" "$PIN" "$@" >/dev/null; }
 STRAY=00000000-0000-8000-8000-000000000000
@@ -36,3 +36,17 @@ RSR_PACKAGE_UUID="$STRAY" replay "$work/recorded" --answers-from "$work/x_chora.
 [ "$(cat "$work/recorded/.env-probe")" = "$RECORDED|1" ] \
     || fail "a recorded replay passed '$(cat "$work/recorded/.env-probe")'; expected the recorded uuid"
 echo "PASS: replay-mint passes a package uuid only from recorded answers"
+
+# 3. (mint-answers :schema-version): a known one replays; one this replayer
+#    does not know is refused (exit 2) before anything is minted, never read
+#    as if it were the layout it knows.
+printf '(repo-deed\n  (mint-answers\n    :schema-version "1"\n    :repo "r"\n    :owner "o"))\n' > "$work/v1_chora.deed"
+replay "$work/v1" --answers-from "$work/v1_chora.deed" || fail "a schema-1 answer set was refused"
+printf '(repo-deed\n  (mint-answers\n    :schema-version "99"\n    :repo "r"\n    :owner "o"))\n' > "$work/v99_chora.deed"
+rc=0; PATH="$work/bin:$PATH" bash "$repo/scripts/replay-mint.sh" "$T" "$PIN" "$work/v99" --answers-from "$work/v99_chora.deed" >/dev/null 2>"$work/v99.err" || rc=$?
+if [ "$rc" -eq 2 ] && grep -q 'schema-version "99"' "$work/v99.err" && [ ! -e "$work/v99" ]; then
+    :
+else
+    fail "an unknown answers schema was not refused by name before minting (exit $rc)"
+fi
+echo "PASS: replay-mint reads answers schemas 0 and 1 and refuses one it does not know"

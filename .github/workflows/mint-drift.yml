@@ -1,0 +1,79 @@
+# This workflow is managed by gh actions-lock.
+# SPDX-License-Identifier: MPL-2.0
+# mint-drift.yml — the exact template drift gate, on every pull request.
+#
+# `just drift` replays the mint of hyperpolymath/rsr-template-repo at the
+# deed's (provenance :template-commit), with the deed's (mint-answers), and
+# fails on any file this repository changed, added or removed that its
+# (variant (paths …)) clause does not declare (scripts/check-mint-drift.sh).
+#
+# Tools come from mise.lock (just, yq: scripts/install-mise-pinned.sh checks
+# each archive against the lockfile's sha256 before installing it), rust at
+# mise.lock's version, nickel at the estate's sha256-verified 1.18.0 release
+# (as estate-rules.yml installs it) and bun at the version proven-tests.yml
+# pins. A missing tool fails the job: the recipe exits 2 and nothing is
+# skipped.
+#
+# No paths filter, so the check reports on every pull request and merge-queue
+# commit (ci/required-workflows.txt lists it for CI/gate).
+name: Mint drift
+
+on:
+  merge_group:
+    types: [checks_requested]
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mint-drift-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  drift:
+    name: Mint drift (replay of the template mint)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install just and yq from mise.lock (sha256-verified)
+        run: |
+          set -euo pipefail
+          bash scripts/install-mise-pinned.sh "$RUNNER_TEMP/pinned-bin" just yq
+          echo "$RUNNER_TEMP/pinned-bin" >> "$GITHUB_PATH"
+
+      - name: Install verified Nickel 1.18.0
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/nickel-bin"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+            https://github.com/nickel-lang/nickel/releases/download/1.18.0/nickel-x86_64-linux \
+            --output "$RUNNER_TEMP/nickel-bin/nickel"
+          echo "9cba4dd65ae9915ec61f73033aafcff307a377665a83fd8f530df086763318cb  $RUNNER_TEMP/nickel-bin/nickel" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/nickel-bin/nickel"
+          echo "$RUNNER_TEMP/nickel-bin" >> "$GITHUB_PATH"
+
+      - name: Install Rust at mise.lock's version
+        run: |
+          set -euo pipefail
+          ver="$(awk '$0 == "[[tools.rust]]" { r = 1; next } /^\[/ { r = 0 } r && $1 == "version" { gsub(/"/, "", $3); print $3; exit }' mise.lock)"
+          [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::mise.lock has no rust version (got '$ver')"; exit 1; }
+          rustup toolchain install "$ver" --profile minimal
+          rustup default "$ver"
+          rustc --version
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.2"
+
+      - name: Replay the mint and diff this tree against it
+        run: just drift

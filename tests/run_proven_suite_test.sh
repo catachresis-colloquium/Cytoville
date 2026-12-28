@@ -31,7 +31,9 @@ for file in scripts/check-escape-hatches.sh scripts/emit-aggregate-inputs.sh \
   scripts/check-hypatia-rule-order.sh \
   .github/hooks/validate-deed.sh .github/hooks/validate-k9.sh \
   tests/proven_suite_test.sh tests/workflows/check_ijson_jcs_test.sh \
-  tests/workflows/squabble_gate_test.sh tests/shape/check_root_shape_test.sh www/tests/run-all.sh; do
+  tests/workflows/check_action_pinning_test.sh \
+  tests/workflows/squabble_gate_test.sh tests/workflows/secret_scanner_contract_test.sh \
+  tests/shape/check_root_shape_test.sh www/tests/run-all.sh; do
   mkdir -p "$work/tree/$(dirname "$file")"
   cp "$work/lane" "$work/tree/$file"
 done
@@ -45,12 +47,39 @@ run() { # <expected exit> <script> [args...]
 }
 runner="$work/tree/scripts/run-proven-suite.sh"
 run 0 "$runner" --report "$work/reports with spaces/run.json"
-grep -qF 'ALL LANES PASSED' "$work/out" || fail 'missing success outcome'
+grep -qF 'ALL APPLICABLE LANES PASSED' "$work/out" || fail 'missing success outcome'
 jq -e '.schema_version == 1 and .entries[0].provenance == "Static-Checked"
   and .entries[0].proof_ladder == [{proof_file:"src/Proof.idr"}]' \
   "$work/reports with spaces/run.json" >/dev/null || fail 'static report overclaims or loses proof files'
-[[ "$(wc -l < "$LANE_CALLS")" -eq 16 ]] || fail 'clean run did not dispatch all required lanes'
+[[ "$(wc -l < "$LANE_CALLS")" -eq 18 ]] || fail 'clean run did not dispatch all required lanes'
 echo 'PASS: clean runner executes all lanes and emits an honest report at a path with spaces'
+
+# Zig lane with NO src/interface/ffi (an archetype pruned it, e.g. rust-cli).
+# The lane must be VISIBLY not-applicable: distinct from PASS, counted apart in
+# the summary, never a silent pass and never a confusing cp failure. The tree
+# above has no ffi directory, so the first clean run already exercised it.
+grep -qF 'NOT APPLICABLE: not applicable: src/interface/ffi absent (pruned by archetype)' "$work/out" \
+  || fail 'pruned ffi did not report the Zig lane as not applicable'
+grep -qF '1 not applicable' "$work/out" || fail 'not-applicable lane was not counted in the summary'
+grep -qF '18 passed, 0 failed, 0 setup/inert, 1 not applicable' "$work/out" \
+  || fail 'not-applicable lane was folded into the pass count'
+grep -qF 'ALL APPLICABLE LANES PASSED (1 lane(s) not applicable and NOT verified)' "$work/out" \
+  || fail 'a run with a not-applicable lane claimed ALL LANES PASSED'
+! grep -qF 'PASS (0): Zig FFI' "$work/out" || fail 'not-applicable Zig lane was reported as PASS'
+# --require-zig means "zig must be present when there is Zig to test": with no
+# ffi directory it is NOT an error, with or without a compiler.
+run 0 "$runner" --require-zig
+grep -qF 'NOT APPLICABLE: not applicable: src/interface/ffi absent' "$work/out" \
+  || fail '--require-zig with no ffi dir hid the not-applicable status'
+printf '#!/usr/bin/env bash\nexit 0\n' > "$work/bin/zig"; chmod +x "$work/bin/zig"
+run 0 "$runner" --require-zig
+grep -qF 'NOT APPLICABLE: not applicable: src/interface/ffi absent' "$work/out" \
+  || fail 'a zig compiler on PATH turned a missing ffi dir into a pass'
+rm "$work/bin/zig"
+echo 'PASS: absent src/interface/ffi is reported NOT APPLICABLE (not PASS, counted), under --require-zig too'
+
+# From here the tree carries the FFI seam, so a missing compiler matters.
+mkdir -p "$work/tree/src/interface/ffi"
 
 FAIL_GATE=check-root-shape.sh run 1 "$runner"
 grep -qF 'run-all.sh' "$LANE_CALLS" || fail 'subject failure stopped subsequent lanes'
@@ -87,18 +116,46 @@ for gate in check-workflow-edges.sh check-hypatia-ignore.sh check-hypatia-rule-o
 done
 echo 'PASS: all three new governance lanes dispatch once, propagate failures, and require their scripts'
 
-cat > "$work/bin/idris2" <<'SH'
-#!/usr/bin/env bash
-[[ "$1" == --check && "$2" == src/Proof.idr ]] || exit 99
-exit "${IDRIS_STATUS:-0}"
-SH
+# The action-pinning self-test (31 cases, one mutant per hole) is a lane of this
+# suite, not only a step of estate-rules.yml: dispatched once, its failure folds
+# into the runner outcome, and its absence is a setup error, never a silent skip.
+pin=check_action_pinning_test.sh
+run 0 "$runner"
+[[ "$(grep -cFx "$pin" "$LANE_CALLS")" -eq 1 ]] || fail "$pin must run exactly once"
+FAIL_GATE="$pin" run 1 "$runner"
+grep -qF 'SUBJECT FAILURE (1 failing lane(s))' "$work/err" || fail "$pin failure was not folded"
+mv "$work/tree/tests/workflows/$pin" "$work/saved-lane"
+run 2 "$runner"
+grep -qF "missing required gate script: tests/workflows/$pin" "$work/err" || fail "$pin absence was silent"
+mv "$work/saved-lane" "$work/tree/tests/workflows/$pin"
+echo 'PASS: the action-pinning self-test lane dispatches once, folds failure, and is required'
+
+# With idris2 present the runner hands the proofs to check-proofs.sh; it never
+# calls idris2 itself, so the fake compiler refuses every call.
+printf '#!/usr/bin/env bash\nexit 99\n' > "$work/bin/idris2"
 chmod +x "$work/bin/idris2"
+run 2 "$runner"
+grep -qF 'missing required gate script: scripts/check-proofs.sh' "$work/err" || fail 'an absent proof gate was silent'
+cp "$work/lane" "$work/tree/scripts/check-proofs.sh"
+mkdir -p "$work/tree/verification/proofs/idris2"
+run 0 "$runner" --report "$work/ungated.json"
+[[ "$(grep -cFx check-proofs.sh "$LANE_CALLS")" -eq 1 ]] || fail 'the proof gate must run exactly once'
+jq -e '.entries[0].provenance == "Static-Checked"' "$work/ungated.json" >/dev/null \
+  || fail 'a proof no MANIFEST gates was labelled Actually-Proven'
+grep -qF 'not gated in the MANIFEST, so the report stays Static-Checked: src/Proof.idr' "$work/out" \
+  || fail 'the ungated proof was not named'
+printf 'src|Proof.idr|quarantine|\n' > "$work/tree/verification/proofs/idris2/MANIFEST"
+run 0 "$runner" --report "$work/quarantined.json"
+jq -e '.entries[0].provenance == "Static-Checked"' "$work/quarantined.json" >/dev/null \
+  || fail 'a quarantined proof was labelled Actually-Proven'
+printf 'src|Proof.idr|gated|\n' > "$work/tree/verification/proofs/idris2/MANIFEST"
 run 0 "$runner" --report "$work/checked.json"
 jq -e '.entries[0].provenance == "Actually-Proven"' "$work/checked.json" >/dev/null \
   || fail 'successful proof checking did not promote provenance'
-IDRIS_STATUS=1 run 1 "$runner" --report "$work/rejected.json"
+FAIL_GATE=check-proofs.sh run 1 "$runner" --report "$work/rejected.json"
 jq -e '.entries[0].provenance == "Static-Checked"' "$work/rejected.json" >/dev/null \
-  || fail 'failed typecheck was labelled Actually-Proven'
+  || fail 'a failed proof gate was labelled Actually-Proven'
+rm "$work/bin/idris2"
 echo 'PASS: proof provenance is promoted only after successful typechecking'
 
 bench="$work/tree/benches/template_bench.sh"
@@ -107,6 +164,24 @@ jq -e '.schema_version == 1 and .suite == "proven-bench" and .commit == "unknown
   and [.results[].name] == ["escape_hatches","ijson_jcs","required_contexts","root_shape"]
   and all(.results[]; .checksum == true and .iterations == 5 and .median_ns > 0)' \
   "$work/out" >/dev/null || fail 'JSON benchmark contract is wrong'
+# The per-sample diagnostic goes to stderr, one line per workload, and leaves
+# the JSON document on stdout untouched (checked above and as canonical below).
+for name in escape_hatches ijson_jcs required_contexts root_shape; do
+  grep -qE "^bench-samples: $name ms: warm-up [0-9]+; samples( [0-9]+){5}\$" "$work/err" \
+    || fail "no per-sample diagnostic for $name on stderr"
+done
+! grep -q 'bench-' "$work/out" || fail 'benchmark diagnostic leaked into the JSON document'
+# The trace of a slow workload names a 30 ms step with its own duration, whether
+# the line carries the workload's stamp or (as root, where bash ignores an
+# inherited PS4) only the reader's arrival time.
+mkdir -p "$work/diag/benches"
+printf '{"workloads":{"w":{"mean_median_ns":1000000}}}\n' > "$work/diag/benches/baseline.json"
+printf '#!/usr/bin/env bash\nsleep 0.03\n' > "$work/diag/slow.sh"
+diag_out="$(REPO_ROOT="$work/diag" bash -c '
+  eval "$(sed -n "/^trace_if_slow() {/,/^}/p" "$1")"
+  trace_if_slow w 900000000 bash "$2"' _ "$repo/benches/template_bench.sh" "$work/diag/slow.sh" 2>&1)"
+grep -qE '^bench-diag: +(2[5-9]|[3-9][0-9]|[0-9]{3,}) ms  .*sleep 0\.03$' <<<"$diag_out" \
+  || fail "trace did not name the 30 ms step: $diag_out"
 for name in check-escape-hatches.sh check-ijson-jcs.sh check-required-contexts.sh check-root-shape.sh; do
   [[ "$(grep -cFx "$name" "$LANE_CALLS")" -eq 6 ]] || fail "$name needs one warmup plus five samples"
 done

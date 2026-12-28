@@ -54,8 +54,8 @@ worker="$(cargo metadata --format-version 1 --no-deps | jq -er .target_directory
   cd server
   # Export suppresses Mix's independent default 90% summary. The judge enforces 80/5.
   [[ ! -e cover/queue.coverdata ]] || { echo 'Refusing stale BEAM coverage' >&2; exit 1; }
-  CYTOVILLE_WORKER="$worker" MIX_ENV=test mix test --cover --export-coverage queue
-  MIX_ENV=test mix run --no-start "$suite/scripts/coverdata-to-lcov.exs" cover/queue.coverdata "$output/elixir.lcov"
+  CYTOVILLE_WORKER="$worker" MIX_ENV="test" mix test --cover --export-coverage queue
+  MIX_ENV="test" mix run --no-start "$suite/scripts/coverdata-to-lcov.exs" cover/queue.coverdata "$output/elixir.lcov"
 )
 cargo llvm-cov report --json --output-path "$output/llvm.json"
 for report in llvm.json elixir.lcov; do

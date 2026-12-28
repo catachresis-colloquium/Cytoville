@@ -8,8 +8,15 @@ on:
   merge_group:
     types: [checks_requested]
   push:
+    # A PR push already runs this through pull_request; push runs only on
+    # main, so each PR push is linted once and main is still checked after merge.
+    branches:
+      - main
     paths:
       - '.github/workflows/**'
+      - 'scripts/check-action-pinning.js'
+  # No paths filter: CI/gate (ci/required-workflows.txt) requires this producer
+  # on every pull request and merge-queue commit.
   pull_request:
   workflow_dispatch:
 
@@ -38,7 +45,7 @@ jobs:
             [ -f "$file" ] || continue
             # actions-lock may prepend its own comment. Require the licence
             # in the leading comment block, before the workflow body.
-            if ! awk '/^# SPDX-License-Identifier:/ { found=1 } /^[^#[:space:]]/ { exit } END { exit !found }' "$file"; then
+            if ! awk '/^# SPDX-License-Identifier:/ { found=1 } /^[[:space:]]*[^#[:space:]]/ { exit } END { exit !found }' "$file"; then
               echo "ERROR: $file missing SPDX header"
               failed=1
             fi
@@ -98,10 +105,10 @@ jobs:
           fi
 
           if [ -n "$unpinned" ]; then
-            echo "ERROR: Found unpinned actions:"
-            echo ""
-            echo "Replace version tags with SHA pins, e.g.:"
-            echo "  uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.1"
+            echo "ERROR: Found unpinned actions:" >&2
+            echo "" >&2
+            echo "Replace version tags with SHA pins, e.g.:" >&2
+            echo "  uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.1" >&2
             exit 1
           fi
           echo "All actions are SHA-pinned"

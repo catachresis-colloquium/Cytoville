@@ -18,6 +18,16 @@
 #   just container-keep oci portable   # keep image + portable compose, drop the rest
 #   just no-stapeln | no-devcontainer | no-container   # convenience aliases
 
+# ── Image name ─────────────────────────────────────────────────────────────
+# An image reference is lower case, and a repo name need not be: any Julia
+# package (CoprocessorRuntime.jl) gave the recipes below an invalid reference
+# while they tagged the image with the project name as written. The rule
+# (lower case, "." and "_" to "-") is defined once, in scripts/image-name.sh,
+# which repo-init's default service name uses too. The path and the name are
+# passed as arguments, never spliced into the shell text. just evaluates this on
+# every run of a recipe, so a missing script fails loudly; there is no fallback.
+image := shell('bash "$1" "$2"', justfile_directory() / 'scripts/image-name.sh', project)
+
 # ── Engine detection (shared snippet) ──────────────────────────────────────
 # Resolves the OCI engine into $ENGINE. Sourced at the top of each recipe.
 _engine := '''
@@ -32,6 +42,19 @@ _engine := '''
         echo "Install one or set CONTAINER_ENGINE." >&2
         exit 1
     fi
+    # Only these three OCI engines are supported. rokur, svalinn, selur and the
+    # other stapeln components are services or tools inside the stack, not engines:
+    # an unsupported value fails here instead of being passed on to be run.
+    case "$ENGINE" in
+        podman|nerdctl|docker) ;;
+        *)
+            echo "error: unsupported container engine: '$ENGINE'." >&2
+            echo "Supported: podman, nerdctl, docker (set CONTAINER_ENGINE to one of them," >&2
+            echo "or unset it to auto-detect). rokur and svalinn are stack components," >&2
+            echo "not container engines." >&2
+            exit 2
+            ;;
+    esac
 '''
 
 # Initialise container templates — substitute placeholders with project values
@@ -156,9 +179,9 @@ container-build *args:
     if [ -f "build/container/stapeln/ct-build.sh" ]; then
         cd build/container/stapeln && CONTAINER_ENGINE="$ENGINE" ./ct-build.sh {{args}}
     elif [ -f "build/container/Containerfile" ]; then
-        "$ENGINE" build -t {{project}}:latest -f build/container/Containerfile .
+        "$ENGINE" build -t {{image}}:latest -f build/container/Containerfile .
     elif [ -f "Containerfile" ]; then
-        "$ENGINE" build -t {{project}}:latest -f Containerfile .
+        "$ENGINE" build -t {{image}}:latest -f Containerfile .
     else
         echo "No Containerfile found in build/container/ or project root."
         echo "This template ships none — the one it used to ship was unpinned and"
@@ -223,7 +246,7 @@ container-push:
         cd build/container/stapeln && CONTAINER_ENGINE="$ENGINE" ./ct-build.sh --push
     else
         echo "No build/container/stapeln/ct-build.sh found — falling back to $ENGINE push"
-        "$ENGINE" push {{project}}:latest
+        "$ENGINE" push {{image}}:latest
     fi
 
 # Run the container interactively (for debugging)
@@ -231,7 +254,12 @@ container-run *args:
     #!/usr/bin/env bash
     set -euo pipefail
     {{_engine}}
-    "$ENGINE" run --rm -it {{project}}:latest {{args}}
+    if [ -f "build/container/stapeln/ct-build.sh" ]; then
+        image_ref="$(bash build/container/stapeln/ct-build.sh --print-image)"
+        "$ENGINE" run --rm -it "$image_ref" {{args}}
+    else
+        "$ENGINE" run --rm -it {{image}}:latest {{args}}
+    fi
 
 # Container matrix: [build|run|push|shell|scan] x [registry] x [tag]
 container-matrix action="build" registry="ghcr.io/{{OWNER}}" tag="latest":
@@ -286,7 +314,7 @@ container-keep +tiers:
     else
         plan+=("build/container/  (entire image + compose + stapeln)")
         plan+=("build/just/container.just  (this module) + its Justfile import")
-        [ -f .github/workflows/container-build.yml ] && plan+=(".github/workflows/container-build.yml")
+        [ -f .github/workflows/docker-build.yml ] && plan+=(".github/workflows/docker-build.yml")
     fi
 
     echo "Keeping: oci=$keep_oci portable=$keep_port stapeln=$keep_stap devcontainer=$keep_dev"
@@ -306,7 +334,7 @@ container-keep +tiers:
     else
         rm -rf build/container
         rm -f .machine_readable/configs/selur-compose.toml
-        rm -f .github/workflows/container-build.yml
+        rm -f .github/workflows/docker-build.yml
         rm -f build/just/container.just
         [ -f Justfile ] && sed -i '/# >>> container-module/,/# <<< container-module/d' Justfile
         for jf in Justfile .machine_readable/contractiles/Justfile; do

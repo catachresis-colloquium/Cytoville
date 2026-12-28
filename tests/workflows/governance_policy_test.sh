@@ -14,6 +14,9 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 command -v bun >/dev/null 2>&1 || { echo 'FAIL: Bun is required' >&2; exit 1; }
 
+STANDARDS_REPO="$(bash "$REPO_DIR/scripts/standards-repo.sh" "$REPO_DIR")" || { echo 'FAIL: the standards owner source is missing or malformed' >&2; exit 1; }
+export STANDARDS_REPO
+
 bun run - "$REPO_DIR" <<'JS'
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -47,23 +50,98 @@ assert.ok(Object.hasOwn(governance.on, "workflow_dispatch"),
   "manual governance dispatch must remain available");
 console.log("PASS: unrestricted pull requests coexist with filtered pushes and manual dispatch");
 
-// Governance must pin metadatastician/standards at a full 40-hex SHA and lock
-// every step-level action it invokes in actions.lock.
-const steps = governance.jobs.governance.steps ?? [];
-const standardsCheckout = steps.find(
-  (s) => s.with && /^(metadatastician|hyperpolymath)\/standards$/.test(String(s.with.repository ?? ""))
-);
-assert.ok(standardsCheckout, "governance must check out standards policy scripts");
-assert.match(String(standardsCheckout.with.ref ?? ""), /^[a-f0-9]{40}$/,
-  "governance must pin standards at a full 40-hex commit SHA");
-const checkoutUse = String(standardsCheckout.uses ?? "");
-assert.ok(
-  (lock.workflows[".github/workflows/governance.yml"] ?? []).includes(checkoutUse),
-  "governance's lock record must match its checkout action"
-);
-assert.ok(lock.dependencies[checkoutUse]?.commit,
-  "governance's checkout action must have a corresponding locked dependency commit");
-console.log("PASS: governance executes the pinned standards policy with locked actions");
+// Governance must run the standards policy pinned at a full 40-hex SHA, and
+// actions.lock must record what it runs. Two shapes satisfy that, and each is
+// checked in full:
+//   * inline: a step checks out standards at the SHA and runs its scripts
+//     (the template's own governance.yml);
+//   * caller: the governance job calls standards' reusable governance
+//     workflow at the SHA, so the policy is defined once, in standards (the
+//     form children such as secret-types use).
+// Anything else fails: a missing pin, a tag or branch ref, or a lock record
+// that does not match.
+//
+// The standards repository is NAMED ONCE, in .machine_readable/standards-repo.txt, and the wrapper passes
+// it in as STANDARDS_REPO (scripts/standards-repo.sh). It is never derived from the call under test: a call
+// and a lock record that consistently name a forged owner would otherwise agree with each other and pass.
+// The canon moved from hyperpolymath/standards to metadatastician/standards, and a call to the old owner now
+// starts no jobs, so it is refused with a message that says so.
+const STANDARDS = process.env.STANDARDS_REPO ?? "";
+assert.match(STANDARDS, /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/,
+  "STANDARDS_REPO must come from scripts/standards-repo.sh (the one source of the standards owner)");
+const FORMER_OWNER = "hyperpolymath";
+const [STANDARDS_OWNER, STANDARDS_NAME] = STANDARDS.split("/");
+const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const ownerProblem = (owner, where) =>
+  owner === STANDARDS_OWNER ? null
+  : owner === FORMER_OWNER
+    ? `${where} names ${owner}/${STANDARDS_NAME}: the standards owner moved to ${STANDARDS_OWNER}; a call to the old owner starts no jobs`
+    : `${where} names ${owner}/${STANDARDS_NAME}, not the canonical ${STANDARDS}`;
+const CALLER_ANY = new RegExp(`^([^/@\\s]+)/${escapeRe(STANDARDS_NAME)}/\\.github/workflows/governance-reusable\\.yml@([a-f0-9]{40})$`);
+
+// governanceProblem(job, lock, lockRecord): the first thing wrong with how governance runs standards, or null.
+function governanceProblem(job, lock, lockRecord) {
+  if (job.uses !== undefined) {
+    const caller = String(job.uses).match(CALLER_ANY);
+    if (!caller) return "a governance caller must call standards' governance-reusable.yml at a full 40-hex commit SHA";
+    const wrong = ownerProblem(caller[1], "the governance call");
+    if (wrong) return wrong;
+    const callerUse = `${STANDARDS}@${caller[2]}`;   // from the constant, never from the call
+    if (!lockRecord.includes(callerUse)) return `governance's lock record must hold ${callerUse} (the reusable workflow it calls)`;
+    if (!lock.dependencies?.[callerUse]?.commit) return "governance's reusable workflow must have a corresponding locked dependency commit";
+    return null;
+  }
+  const steps = job.steps ?? [];
+  const standardsCheckout = steps.find((s) => s.with && new RegExp(`^[^/\\s]+/${escapeRe(STANDARDS_NAME)}$`).test(String(s.with.repository ?? "")));
+  if (!standardsCheckout) return "governance must check out standards policy scripts";
+  const wrong = ownerProblem(String(standardsCheckout.with.repository).split("/")[0], "the governance checkout");
+  if (wrong) return wrong;
+  if (!/^[a-f0-9]{40}$/.test(String(standardsCheckout.with.ref ?? ""))) return "governance must pin standards at a full 40-hex commit SHA";
+  const checkoutUse = String(standardsCheckout.uses ?? "");
+  if (!lockRecord.includes(checkoutUse)) return "governance's lock record must match its checkout action";
+  if (!lock.dependencies?.[checkoutUse]?.commit) return "governance's checkout action must have a corresponding locked dependency commit";
+  return null;
+}
+
+// The check against the real tree.
+const job = governance.jobs.governance;
+const lockRecord = lock.workflows[".github/workflows/governance.yml"] ?? [];
+const problem = governanceProblem(job, lock, lockRecord);
+assert.equal(problem, null, problem ?? "");
+console.log(job.uses !== undefined
+  ? "PASS: governance calls the pinned standards policy, and the call is locked"
+  : "PASS: governance executes the pinned standards policy with locked actions");
+
+// The same check against synthetic governance jobs: the canonical owner passes; the former owner fails with a
+// message saying it moved; a forged owner fails EVEN WHEN the call and its lock record agree with each other.
+{
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  const callerFor = (slug) => {
+    const use = `${slug}@${sha}`;
+    return [{ uses: `${slug}/.github/workflows/governance-reusable.yml@${sha}` }, { workflows: {}, dependencies: { [use]: { commit: sha } } }, [use]];
+  };
+  const [okJob, okLock, okRec] = callerFor(STANDARDS);
+  assert.equal(governanceProblem(okJob, okLock, okRec), null, "control: the canonical caller must pass");
+  const [oldJob, oldLock, oldRec] = callerFor(`${FORMER_OWNER}/${STANDARDS_NAME}`);
+  assert.match(governanceProblem(oldJob, oldLock, oldRec) ?? "", /owner moved to .*starts no jobs/,
+    "the former owner, call and lock agreeing, must fail saying the owner moved");
+  const [forgedJob, forgedLock, forgedRec] = callerFor(`someone-else/${STANDARDS_NAME}`);
+  assert.match(governanceProblem(forgedJob, forgedLock, forgedRec) ?? "", /not the canonical /,
+    "a forged owner, call and lock consistently agreeing, must fail");
+  // the lock must hold the CANONICAL record: the right call with a lock naming another owner fails
+  assert.match(governanceProblem(okJob, okLock, [`someone-else/${STANDARDS_NAME}@${sha}`]) ?? "", /lock record must hold /,
+    "a lock record that names another owner must fail");
+  assert.match(governanceProblem({ uses: `${STANDARDS}/.github/workflows/governance-reusable.yml@main` }, okLock, okRec) ?? "", /full 40-hex/,
+    "a branch ref must fail");
+  const checkoutJob = (repo) => ({ steps: [{ uses: "actions/checkout@abc", with: { repository: repo, ref: sha } }] });
+  const coLock = { workflows: {}, dependencies: { "actions/checkout@abc": { commit: sha } } };
+  assert.equal(governanceProblem(checkoutJob(STANDARDS), coLock, ["actions/checkout@abc"]), null, "control: the canonical checkout must pass");
+  assert.match(governanceProblem(checkoutJob(`${FORMER_OWNER}/${STANDARDS_NAME}`), coLock, ["actions/checkout@abc"]) ?? "", /owner moved/,
+    "a checkout of the former owner must fail saying the owner moved");
+  assert.match(governanceProblem(checkoutJob(`someone-else/${STANDARDS_NAME}`), coLock, ["actions/checkout@abc"]) ?? "", /not the canonical /,
+    "a checkout of a forged owner must fail");
+  console.log("PASS: the standards owner is the one in standards-repo.txt (canonical passes; the former owner fails saying it moved; a consistently forged owner fails)");
+}
 
 const root = process.argv[2];
 const read = (path) => readFileSync(resolve(root, path), "utf8");
@@ -90,16 +168,29 @@ const adding = section(guide, "== Adding new proofs");
 for (const [name, text] of [["arrival guidance", arrival], ["proof guide", guide]]) {
   assert.match(text, /`3-practice\/PROOF-POLICY\.adoc`/,
     `${name} must name the normative proof policy`);
-  assert.match(text, /`hyperpolymath\/standards`/,
-    `${name} must identify the policy's authoritative repository`);
+  assert.match(text, /`metadatastician\/standards`/,
+    `${name} must identify the policy's authoritative repository by its current name`);
+  assert.doesNotMatch(text, /hyperpolymath\/standards/,
+    `${name} must not name the policy's former home (moved to metadatastician)`);
 }
 assert.match(arrival, /`verification\/proofs\/README\.adoc`/);
-assert.notEqual(claude.indexOf("<!-- ARRIVAL-PACK:END"), -1,
-  "arrival guidance must retain its generated-region boundary");
-assert.ok(claude.indexOf("## Proofs — which prover for which obligation") >
-  claude.indexOf("<!-- ARRIVAL-PACK:END"),
-  "hand-authored proof guidance must survive arrival-pack regeneration");
-console.log("PASS: proof guidance points to the canon and lives outside the generated arrival pack");
+// The proof guidance is estate-common text, so the arrival-pack engine carries
+// it and every repo gets a wording fix by regenerating (owner decision
+// 2026-11-15). Before that it was hand-authored below the region, and a fix in
+// the template never reached a minted repo.
+const proofsAt = claude.indexOf("## Proofs — which prover for which obligation");
+const beginAt = claude.indexOf("<!-- ARRIVAL-PACK:BEGIN");
+const endAt = claude.indexOf("<!-- ARRIVAL-PACK:END");
+assert.notEqual(beginAt, -1, "arrival guidance must retain its generated-region start");
+assert.notEqual(endAt, -1, "arrival guidance must retain its generated-region boundary");
+assert.ok(proofsAt > beginAt && proofsAt < endAt,
+  "proof guidance must live inside the generated arrival pack");
+assert.equal(claude.split("## Proofs — which prover for which obligation").length, 2,
+  "proof guidance must appear exactly once (no hand-authored copy left below the region)");
+assert.ok(read(".machine_readable/arrival-pack/arrival-pack.ncl")
+  .includes("## Proofs — which prover for which obligation"),
+  "the arrival-pack engine must carry the proof guidance");
+console.log("PASS: proof guidance points to the canon and is generated by the arrival pack");
 
 // Check each association independently: finding every prover somewhere in the
 // document would still pass if Rust and Ada, or theory and engineering, swapped.
@@ -138,6 +229,10 @@ for (const [label, arrivalLabel, verifier] of [
 }
 const location = (label) => adocRows.find((row) => row[0] === label)[2];
 assert.match(location("Rust code"), /on the Rust code itself/i);
+// PROOF-POLICY section 1.2: agent-facing summaries name Creusot, Pearlite and Verus.
+// The proof guide may cite the policy section after the tool list (#303).
+assert.match(adocRows.find((row) => row[0] === "Rust code")[1],
+  /^Creusot with Pearlite contracts, and Verus( \(policy §1\.2\))?$/);
 assert.match(location("Ada code"), /on the Ada code itself.*gnatprove/i);
 assert.match(location("APIs, ABIs and engineering properties"), /idris2\/.*ABI proofs are mandatory/);
 assert.match(location("Theory"), /agda\/ is the source of truth; coq\/ and lean4\/ hold the recheck legs/);
@@ -148,12 +243,13 @@ console.log("PASS: proof locations preserve mandatory ABI proofs and both theory
 const obligations = prose(mapping);
 assert.match(obligations, /types, functions or wire formats are engineering \(Idris2\)/);
 assert.match(obligations, /any implementation are theory \(Agda\)/);
-assert.match(obligations, /first-party Rust or Ada code.*Creusot\/Pearlite and Verus, or SPARK for Ada, on that code, not restated in Idris2/);
+assert.match(obligations, /first-party Rust or Ada code.*Creusot\/Pearlite and Verus \(Rust\) or SPARK \(Ada\) on that code, not restated in Idris2/);
+assert.match(obligations, /Plan scopes for both Rust verifiers, and record in docs\/status\/PROOF-STATUS\.adoc any that is unsupported, inapplicable or not yet run, with its reason/);
 assert.match(obligations, /recorded beside the artefact and in docs\/status\/PROOF-STATUS\.adoc/);
 assert.match(obligations, /tlaplus\/.*finite model check is reported as TESTED, with its bounds/);
 assert.match(obligations, /Kani \(unsafe and FFI seams, reported TESTED with bounds\)/);
 assert.match(obligations, /Aeneas \(Rust that implements an Agda-proved theorem\)/);
-assert.match(obligations, /alongside Creusot, never instead of it/);
+assert.match(obligations, /alongside the default toolset, never instead of it/);
 assert.match(prose(arrival), /Kani for unsafe\/FFI seams and Aeneas.*Agda theorem.*alongside, never instead/);
 console.log("PASS: engineering boundaries and bounded exceptions preserve the primary verifier");
 
@@ -164,7 +260,21 @@ for (const text of [dependencies, arrival]) {
   assert.match(prose(text), /fit equally well.*prefer one that carries its own verification/i);
   assert.match(prose(text), /preference, not a gate/i);
 }
-console.log("PASS: third-party dependencies remain ASSUMED boundaries and verification is a preference");
+// PROOF-POLICY section 1.1: a dependency whose whole import cone passes safe
+// mode with zero postulates is checked, not assumed. The guide and the arrival
+// guidance must both carry the exception, or they give opposite instructions
+// for the same dependency (Codex review of sholes#13).
+for (const [name, text] of [["proof guide", dependencies], ["arrival guidance", arrival]]) {
+  assert.match(prose(text), /import cone.*safe mode with zero postulates.*checked, not assumed/i,
+    `${name} must carry the checked-cone exception`);
+  assert.match(prose(text), /record the cone.*instead of an ASSUMED row/i,
+    `${name} must say a checked cone is recorded instead of an ASSUMED row`);
+  assert.match(prose(text), /root module.*flags.*postulate count.*library name, version and pin/i,
+    `${name} must list what a recorded cone holds`);
+  assert.match(prose(text), /postulate.*outside safe mode.*not checked/i,
+    `${name} must say a cone with a postulate or outside safe mode is not checked`);
+}
+console.log("PASS: third-party dependencies are ASSUMED boundaries unless the whole import cone is checked; verification is a preference");
 
 // Negative regression: a shipped example, even one with a gated manifest
 // entry, must never become evidence of completed proofs or a theory recheck.
@@ -198,10 +308,17 @@ assert.deepEqual([field("version"), field("criteria-sha256"), field("gates-sha25
   "6a5aa8857bd0d0d58ef48827938ca17c251b6b854dacf59d306388d61694d82a",
   "96caff54084c3b2de640f39946a2544970f2e45c437659df071d44752129daf8",
 ], "canon 2.2.0 retains the criteria and adopts corrected gate-table identity");
-assert.equal(execFileSync("bash", [resolve(root, "scripts/deed-field.sh"),
-  resolve(root, "cytoville_chora.deed"), "provenance", "canon-version"],
-  { encoding: "utf8" }).trim(), "2.1.4", "mint provenance must not follow adoption");
-console.log("PASS: released canon identity and original mint provenance are distinct");
+// Provenance records the mint that check-mint-drift.sh replays, so it moves
+// only with a replay-merge to a new template pin (2026-12-28: acdc0eb ->
+// 0b45f4c, canon 2.1.4 -> 2.2.0), never with a canon adoption alone. Bind it
+// to the replayed pin so that an adoption edit cannot move it on its own.
+const deedField = (clause, key) => execFileSync("bash", [resolve(root, "scripts/deed-field.sh"),
+  resolve(root, "cytoville_chora.deed"), clause, key], { encoding: "utf8" }).trim();
+assert.equal(deedField("provenance", "canon-version"), "2.2.0",
+  "mint provenance records the canon of the replayed mint");
+assert.equal(deedField("provenance", "template-commit"), deedField("variant", "parent-pin"),
+  "mint provenance must name the template pin the drift check replays");
+console.log("PASS: mint provenance follows the replayed template pin, not canon adoption");
 
 // A skipped or failed reusable acceptance job must never turn the established
 // required Rust check green. Exercise its actual shell verdict for every result.
@@ -275,8 +392,14 @@ for (const mutate of [
   assert.throws(() => validateProducer(broken));
 }
 const fork = readYaml("fork-governance.yml");
-assert.equal(fork.jobs.deed.steps.find((s) => s.env?.BASE_REF).env.BASE_REF,
-  "${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.base_ref }}");
+// The template (2026-12) bounds the A2ML ledger by the queue's base commit on
+// merge_group and refuses a malformed one, instead of falling back silently.
+const forkDeed = fork.jobs.deed.steps.find((s) => s.env?.BASE_REF);
+assert.equal(forkDeed.env.BASE_REF, "${{ github.base_ref }}");
+assert.equal(forkDeed.env.EVENT_NAME, "${{ github.event_name }}");
+assert.equal(forkDeed.env.MG_BASE_SHA, "${{ github.event.merge_group.base_sha }}");
+assert.match(forkDeed.run, /if \[ "\$EVENT_NAME" = merge_group \]; then[\s\S]*\^\[0-9a-f\]\{40\}\$[\s\S]*exit 1[\s\S]*BASE_REF="\$MG_BASE_SHA"/,
+  "a merge-queue run must take the queue base and fail on a malformed one");
 console.log("PASS: required producers and CI/gate run for PR and merge queue; missing and filtered wiring refused");
 const e2e = readYaml("e2e.yml");
 // The collector must outlive the sequential native-platform jobs, and its

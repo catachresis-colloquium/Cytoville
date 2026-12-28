@@ -8,9 +8,9 @@
 This is the repository's statement of *which* rule layer wins when two of them
 speak about the same file, *which* clashes exist today, and *what resolves each
 one*. It is local policy about tools that live elsewhere: Hypatia at
-`hyperpolymath/hypatia@be98f74ce93df200752f3798efa1305bfa3e0e10`
+`hyperpolymath/hypatia@6693f9aed8e4383f78a3d01b600b32663bf7a45c`
 (`lib/hypatia/scanner_suppression.ex`, `lib/rules/`), and the verdict grid at
-`metadatastician/standards@e064539116c2dcfdf282a4749dbd58c69961c7e6`
+`metadatastician/standards@f0b3cd4c464d33e1584f8528c17bce104555e256`
 (`docs/VERDICT-GRID-SPEC.adoc`).
 
 Nothing here changes what a scanner finds. It states the order the layers are
@@ -47,11 +47,11 @@ ambiguous:
 |Hypatia (`scanner_suppression.ex`). Not this repository's to change. A repository cannot exempt it, and must not try.
 
 |2
-|**Universal excludes** — `.git/`, `node_modules/`, `_build/`, `deps/`, `target/`, `dist/`, `.hypatia-baseline.json`.
+|**Universal excludes** — `.git/`, `node_modules/`, `_build/`, `deps/`, `target/`, `dist/`, `.hypatia-exemptions.md`, `.hypatia-baseline.json`.
 |Hypatia. Applied to every rule.
 
 |3
-|**Built-in default exemptions** — `@training_corpus_paths` (`lib/rules/`, `test/`, `tests/`, `scripts/fix-scripts/`, `.audittraining/`, `integration/fixtures/`) keyed per module, plus `benches/` for `code_safety` only.
+|**Built-in default exemptions** — `@training_corpus_paths` (`lib/rules/`, `test/`, `tests/`, `scripts/fix-scripts/`, `.audittraining/`, `integration/fixtures/`) keyed per module (`security_errors`, `code_safety`, `migration_rules`, `structural_drift`, `content_patterns`, `dogfooding`), plus `benches/` for `code_safety` only, and for `security_errors` also `.github/workflows/integration.yml` and, for `secret_detected` only, `harvested-registry/`.
 |Hypatia. A repository cannot narrow these (see clash C7).
 
 |4
@@ -114,7 +114,53 @@ not silently copied: a repository that adopts the reusable adopts its pins, and
 must then change `scripts/check-workflow-edges.sh`'s expectation deliberately.
 
 *Enforced by.* `scripts/check-workflow-edges.sh` (identical-ref check plus the
-duplicate-pin scan).
+duplicate-pin scan). This includes Hypatia's RSR oracle checkout, its SARIF
+scanner and both verdict reporters. Hypatia checkouts are read with Mike Farah
+`yq` (v4, at least 4.53.3) and `jq`, rather than by matching YAML indentation.
+Duplicate mapping keys are rejected on the raw YAML AST before alias expansion
+or JSON conversion. Aliased, complex and non-string mapping keys are rejected
+there as well, preventing different YAML keys from colliding as JSON properties.
+This restriction applies to keys; aliases in selector/input values are supported.
+Aliases and merges are expanded with
+`--yaml-fix-merge-anchor-to-spec=true`; flow maps and block scalars are decoded
+as actual values. Shell examples remain strings, not checkout inputs.
+
+A checkout ref must be a literal full SHA or an exact `env.NAME` expression.
+Literal bindings use step, then job, then workflow precedence; sibling jobs
+remain isolated. An uninspectable override never permits fallback. Missing or
+duplicate inputs, unresolved expressions, invalid YAML and uninspectable
+job/step/input shapes fail with exit 1. Missing or incompatible parser tools
+are setup failures (exit 2). CI uses the checksum-verified yq 4.53.3 installation
+before every direct or indirect caller. Standalone runs need those tools on PATH.
+These checks inspect the relevant parsed fields, not the complete GitHub
+workflow schema. The other reporting and reusable-workflow edge checks retain
+their existing implementation.
+
+=== Source audit for the common Hypatia pin (2026-11-16)
+
+The oracle, scanner and reporters use the same `6693f9aed8e4383f78a3d01b600b32663bf7a45c`
+source. Comparing `scanner_suppression.ex` at the former `be98f74` pin and this
+pin found two changes: `dogfooding` now receives the existing training-corpus
+defaults, and `Token assignment` joins the form-ambiguous secret labels whose
+commented documentation examples are masked. The total language ban, universal
+exclude list, module-scoped defaults and OR combination of built-in and
+repository exemptions are otherwise unchanged. The layer descriptions above
+now name the existing `.hypatia-exemptions.md`, integration-workflow and
+rule-specific harvested-registry exclusions explicitly. No repository
+exemption was added or broadened. The grid pin and renderer/library digests
+remain independent and unchanged.
+
+The retained research-extension exemptions are RE001/RE005, not an advisory
+classification of the module. At this pin RE001 is high or warning depending on
+job context, RE005 is warning, and RE008 is critical. The old RE008 exemption
+for `dependabot-automerge.yml` is removed: the workflow contains no bot comparison
+using `github.actor`. Its `pull_request` job checks both PR-author login and
+immutable id `49699333`, executes a pinned metadata action and fixed scripts,
+checks GitHub Advisory data and semver before requesting native auto-merge with
+`--match-head-commit`, and has no checkout or artifact consumer. PR body and
+metadata enter scripts through environment variables. The job requests contents
+and pull-request write access; this audit does not call it read-only. The
+obsolete exemption would otherwise hide a future critical actor-gate regression.
 
 === C3 — panicbot versus the direct panic-attack row
 
@@ -258,8 +304,9 @@ The templates' rules for the fleet, each matching the grid spec:
 . **No report-back is orange, never green.** An enrolled member whose envelope
    is absent renders "enrolled, but no report-back was received". A committed
    placeholder envelope would be stale evidence about an older commit, so
-   `.gitbot-fleet/report-backs/` stays empty in git and is filled only at render
-   time from the `fleet-report-backs` artifact.
+   `.gitbot-fleet/report-backs/` stays empty in git, and the grid reads envelopes
+   only from the `fleet-report-backs` artifact, downloaded outside the checkout.
+   Nothing committed there can pose as evidence.
 . **A failed fleet job is not a failed verdict** (C8): its rows go orange and its
    own check goes red.
 . **Severity words normalise; unknown words make the row orange.** The member's

@@ -135,7 +135,7 @@ jobs:
           bun scripts/check-coverage.mjs coverage | tee -a "$GITHUB_STEP_SUMMARY"
 
   gate:
-    name: CI/gate
+    name: "CI/gate"
     needs: coverage-judge
     if: ${{ always() }}
     runs-on: ubuntu-24.04

@@ -8,7 +8,338 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Fixed
+
+* **Hypatia lanes run OTP 27.3.4.21.** OTP 27.3.4.19 miscompiles the scanner and the VM segfaults (CVE-2026-133560; standards#1900). The cache keys name the new release, so no old BEAM is restored, and a scanner crash is now named. A repository minted earlier keeps its old copy until it takes these files.
+
+==== Changed
+
+* **The CI gate posts `CI / gate`, and its caller is checked against the suite, not a copy.** `ci-gate.yml` is re-rendered at suite
+  `7228d7b`, which refuses every other spelling. `tests/workflows/squabble_gate_test.sh` runs the suite's own
+  `ci-gate-caller.sh check`, fetched at the caller's pin; this replaces the hand-kept predicates there, so that test now needs the network. Owner action: rename `CI/gate` to `CI / gate` in the tag ruleset. A repository minted earlier keeps its old copy until it takes these files.
+
+==== Security
+
+* **The session-start hook no longer loads the owner's signing key (standards SR-011).** `.claude/hooks/session-start.sh` wrote `CLAUDE_SIGNING_KEY` to
+  `~/.ssh` and replaced the platform signer in the global git config. It now changes nothing: a key that is set is ignored with one line, and it warns only
+  when git is not set to sign. Test: `tests/shape/session_start_hook_test.sh`.
+
 ==== Added
+
+* **The proof check refuses more ways to state a lemma without proving it.** `scripts/check-proofs.sh idris2` passes `--total`, so `bad : 1 = 2; bad = bad`
+  fails there with or without `%default total`; `scan-dangerous.sh` also refuses `partial`/`covering` (Idris2), `axiom`, `admit`, `native_decide` (Lean4) and
+  `Axiom`, `Parameter`, `Conjecture`, `admit` (Coq). An axiom stated on purpose is listed by name with a reason in `verification/proofs/ALLOWED-AXIOMS` and
+  printed on every run. Lean block comments are now read as `/- -/`. `run-proven-suite.sh` hands Idris2 to `check-proofs.sh`: its own loop ran from the repo
+  root and rejected all 10 shipped modules on their names whenever Idris2 was installed, which CI does not do. Tests: 11 more fake-prover controls, and
+  `check_proofs_test.sh --real <prover>`, which `proofs.yml` runs on 28 planted lemmas. A repository minted earlier keeps its old copy until it takes these files.
+* **Badges are an artifact deployed to Pages; the branch route is gone (owner ruling 2026-12-08).** The `Branch-Floor` rulesets refuse creating or updating the
+  `governance-badges` branch (HTTP 422, measured in quintessence), so no badge goes to a git ref. The workflow, `pages.yml` and the README badge URL already used
+  the Pages route; this removes the rest: `scripts/governance-badge.js` loses `publish`, the GitHub API client, the orphan-branch code and every
+  `governance-badges` assumption (`publish` now exits 1 saying it is retired), and keeps `render` and `stage`. The badge is now I-JSON/JCS: keys
+  `color,label,message,schemaVersion`, no whitespace, one newline, which `scripts/check-ijson-jcs.sh --enforce` accepts (the old key order did not). A lane
+  artifact in the old order is refused as evidence (grey, exit 3), so the job that renders it and the job that stages it must run the same script version.
+  `tests/workflows/governance_badge_test.js` drops the mock GitHub API (73 checks): every state is staged and run through the I-JSON/JCS checker, evidence
+  faults stay grey, the helper's code has no network/branch/token use and leaves a git work tree's refs untouched; `governance_badge_test.sh` adds wiring
+  checks and two firing controls that the badge job runs no git write and names no `governance-badges`. Minted repos still on the `publish` workflow need the
+  workflow and script updated together and Pages enabled with source "GitHub Actions"; their old `governance-badges` branches are left orphaned.
+* **The eclexiaiser manifest check validates the real file and fails closed (owner ruling 2026-12-08).** `eclexiaiser-validate.yml` and job 5 of
+  `dogfood-gate.yml` tested a ROOT `eclexiaiser.toml`; the manifest moved to `.machine_readable/configs/` and both passed vacuously (`exit 0`, nothing
+  checked), as did the scorecards in `dogfood-gate.yml` and `dogfood-summary.yml`. All four now call one script, `scripts/check-eclexiaiser-manifest.sh`:
+  a present manifest needs `[project]`, a non-empty name and at least one `[[functions]]`; an ABSENT manifest FAILS unless the repo deed declares it
+  removed in `(variant (paths :removed))` (read with `deed-field.sh`, as `interface-pruned.sh` does), as a mint that pruned the Zig seam does through
+  `prune-eclexiaiser-sources.sh`, and then the step prints an explicit `SKIP` and the scorecard shows "not applicable (declared removed)" (out of the
+  maximum, not a pass). A manifest that exists and is also declared removed is a contradiction and fails. `TOPOLOGY.adoc` no longer claims "6 scorecard
+  dimensions" or "resource scoring": it says what the step checks. Tests: `tests/workflows/check_eclexiaiser_manifest_test.sh` (36 checks, every
+  case under both gawk and mawk) and section 9 of `tests/e2e/docs_mint_test.sh` (real plain, docs, rust-cli and julia-library mints). Every repo minted
+  before this carries the old step; see the PR for the estate-drift note.
+* **A mint replaces `docs/status/TEST-NEEDS.adoc` with an empty, child-owned stub (owner ruling 2026-12-08).** The template's TEST-NEEDS is an
+  inventory of the template's own modules with a CRG grade; a child inherited it (retitled by the self-name pass) and so carried a grade and a module
+  list that describe the template. `just repo-init` now installs `build/templates/TEST-NEEDS.adoc.in` instead, as it does for `ROADMAP.adoc`: a title,
+  the SPDX header line the template's file carries (no licence changes), a note that the file is the child's, and an empty "Needs" section. No grade, no
+  module list, no counts. It is declared in the minted deed's `(variant (paths :diverged))` and owned like the roadmap (`_owned`), and `chain-mint.sh`
+  treats it as an identity file like ROADMAP (a grandchild gets a fresh stub, not its parent's). The template keeps its own inventory, unchanged.
+  Tests: `tests/workflows/test_needs_stub_test.sh` (static, 11 checks with controls) and section 8 of `tests/e2e/docs_mint_test.sh` (real plain, docs,
+  rust-cli and julia-library mints: the stub lands, is declared, `check-mint-drift` and `just validate` pass; a child's edit passes drift only while
+  the declaration stands).
+* **Shell is tooling, not product: a declared `(tooling …)` clause, a tooling gate, and a larger docs-only code set (owner rulings 2026-12-07).**
+  The docs-only whole-tree scan now treats `*.cjs`, `*.py` and `*.sh` as code. Scripts a repository carries to build, test and check itself are
+  declared in `provisioning_praxis.deed`: `(tooling (set :paths ("glob" …) :check "shell"|"js") …)`, read through the same pinned deed
+  parser (a commented-out clause declares nothing). The scan excludes declared workspace paths and the files tooling matches, and nothing
+  else. `scripts/quality-policy.sh` gains a tooling gate that never skips: `shell` = `bash -n` + `shellcheck`, `js` = a bun syntax check, on
+  every matched file, for every archetype; a failing check, a stale path, an extension that does not fit the set's `:check`, an unknown
+  `:check` (shape error) or a missing `shellcheck` fails `quality`. `scripts/tooling-default.sh` prints the default clause for the shipped
+  scripts (only paths that match a file now) and `--uncovered` lists scripts it does not cover. `just repo-init` writes the clause (`--into` the minted
+  `provisioning_praxis.deed`, after the archetype prune and the overlay, so it names only what is on disk; an existing `(tooling …)` is kept) and
+  lists anything it does not cover: every shipped shell file passes plain `shellcheck` since #544. The default now also covers `.claude/hooks/`,
+  `benches/`, `features/`, `session/` and the template-tree-only `archetypes/` scripts (all tooling: a session hook, the bench harness, the ssg
+  bootstrap helper and the session dispatch/hook scripts; none is product). The mint ships `.shellcheckrc`. Globs follow shell semantics, as in plasma's rule.
+  Tests: 93 checks in `tests/quality-gate-test.sh` (the default clause on the template's own 226 shell files, shellcheck logged per file, with controls) and
+  section 7 of `tests/e2e/docs_mint_test.sh` (a real docs and a real plain mint declare exactly the generated clause, leave nothing uncovered, and pass bash -n + shellcheck). Planned: the scan calls plasma's
+  `docs-only-no-code` rule (plasma-parser-writer#121) after its coverage follow-up.
+* **A mint that prunes the ABI/FFI seam no longer claims it has one (owner ruling 2026-12-07, every archetype).** `docs`, `rust-cli` and
+  `julia-library` mints removed `src/interface/` but kept the prose saying it exists: the README's "Typed ABI/FFI seam" bullet and intro
+  phrase, the agent instructions (`.github/copilot-instructions.md`, `.clinerules`), the PR-template checkbox, the e2e workflow template's path
+  filters, the proof MANIFEST comment, one `PROOF-NEEDS.adoc` paragraph and three Justfile comments (both Justfiles). `scripts/drop-pruned-seam-claims.sh`
+  removes them at mint by a listed, exact set of sites; a site that no longer matches stops the mint (nothing written). Measured against mints of
+  the previous template commit: the only differences in `rust-cli` and `julia-library` output are those removals plus five reworded lines; a
+  plain mint (which keeps the seam) is unchanged. Tests: `tests/workflows/drop_pruned_seam_claims_test.sh`, `tests/e2e/pruned_seam_claims_test.sh`.
+  The same pass trims pages that only mention the seam (onboarding warm-ups and quick-start tree, `AI-CONVENTIONS`, the `RSR_OUTLINE` table, a
+  `READINESS` example, a `.gitignore` comment, `humans.txt`, the Guix description, the `docs/README` index, an `AFFIRMATION` example row, two
+  aspect-test comments), removes `docs/developer/ABI-FFI-README.adoc`, which exists only to document the seam, and prunes
+  `.machine_readable/configs/eclexiaiser.toml` (`scripts/prune-eclexiaiser-sources.sh`: functions whose `source` is gone are dropped; with none left the
+  manifest is invalid for the estate's validator, so it is removed). Both removals are declared in `(variant (paths :removed))`.
+  `scripts/validate-template.sh` no longer requires the ABI/FFI page of a tree that declared the seam removed. Left as written on purpose: the governance
+  audits (historical records) and one historical sentence in `RSR_OUTLINE`. Not handled: `docs/status/TEST-NEEDS.adoc` (a test inventory of the template itself).
+* **`just repo-init docs`: prune at mint for documentation-only repositories (owner ruling 2026-12-07).** A new `docs` archetype
+  (capability preset `docs-site`) removes at mint the template's Zig/Idris2 interface seam and sample ABI proofs (with their
+  `verification/proofs/idris2/MANIFEST` rows), so the minted `:archetype "docs"` claim does not fail on day one. Each removal is declared in
+  the minted deed's `(variant (paths :removed))`; the proof-record rows of the removed proofs are retired, not deleted
+  (`scripts/retire-removed-proof-rows.sh`; the claims table stays empty: nothing is claimed proven). The machinery code that stays (the four
+  `scripts/*.rs` helpers and the Coaptation proof) is declared as workspaces of the minted `provisioning_praxis.deed` and wired to real checks:
+  `scripts/rust-helpers-check.sh` (rustfmt, clippy, a build as `scripts/rust-tool.sh` builds, a behaviour check of each helper with controls)
+  and `scripts/check-proofs.sh idris2` for Coaptation (fail-closed without idris2). The MANIFEST pruning now covers every removed path, not
+  only `src/interface/`. A library mint (plain, `rust-cli`, `julia-library`) is unchanged: verified by a byte-for-byte comparison of the
+  three mints against the previous template commit (only the template-commit pins and the machinery files changed here differ).
+  Test: `tests/e2e/docs_mint_test.sh` (44 checks, a control beside each). Open: shell outside `scripts/` is still code to the whole-tree scan until the
+  The mint now emits the `(tooling …)` clause (see the shell-is-tooling entry above).
+* **Docs-only code set gains `*.cjs`, `*.py` and `*.sh` (owner ruling 2026-12-07).** `scripts/quality-policy.sh`'s whole-tree scan now treats
+  shell, Python and CommonJS as code, so a repository declaring `:archetype "docs"` that carries scripts must declare them as a workspace
+  (or remove them). The engine has no shell language: a `scripts` workspace is wired by its own praxis deed's `:fmt-check`/`:lint`/`:test`
+  overrides, and an unwired one fails (no exemption is invented). Tests: 8 more checks (53 total). The template itself is not a docs repo, so
+  its own `quality` is unaffected; a docs repo minted from it carries about 210 tracked `*.sh` files (scripts/, tests/, .github/hooks,
+  build/just, .machine_readable/…). Planned: the scan calls plasma's `docs-only-no-code` rule (plasma-parser-writer#121) after its coverage follow-up.
+* **`quality` accepts "N/A" only for a repository that declares itself documentation-only, with declared sub-workspaces (owner rulings 2026-12-07).**
+  "N/A is not a pass" stands. The one typed exemption: a verb's N/A is accepted only if `provisioning_praxis.deed` DECLARES
+  `:archetype "docs"` (read raw: an inferred docs, an empty field or a commented-out line declares nothing) AND a whole-tree scan
+  finds no code marker or source file (the engine's `detect_langs` is depth-limited; a depth-4 `Cargo.toml` would slip through).
+  Exempt verbs print `EXEMPT:` lines and the summary says "EXEMPT", not "ran". A declared-docs repository holding code fails and names it.
+  `(workspaces (workspace :path "P" :archetype "A"))` in the same deed declares parts that are something else: the root scan excludes
+  exactly those paths and `fmt-check`/`lint`/`test` run again per workspace with `PROVISION_ROOT=<path>`; a missing path, a docs
+  workspace holding code, a stale non-docs workspace, or a malformed declaration fails.
+  The policy is repo-owned (`scripts/quality-policy.sh`, called by the `quality` recipe in both Justfiles); the engine gains only
+  generic interfaces (lib 0.7.0): a typed `PROVISION-RESULT` line on stderr per contract verb and the strict readers `deed-get` /
+  `workspaces`, which read the deed through canon's parser (`deed_lint.js --ast-json`, pinned by SHA-256 in `scripts/deed-lint-pin.sh`),
+  never grep, and fail closed (previously a commented `:archetype "docs"` was read as a declaration). The shell whole-tree scan is
+  planned to move into plasma (`plasma-parser-writer`) as a typed rule. Until the engine emits the typed line the policy classifies by the "N/A for" text and
+  prints `TRANSITIONAL: …`. Tests: `tests/quality-gate-test.sh` (45 checks, with controls), run by `just test`. Docs: `docs/SETUP.adoc#docs-only`.
+  NOT done here: `provision-lib.sh` is vendored from canon (`standards`); the engine patch, and a grammar for the praxis deed, are patches
+  for the owner (in the PR body), or the next `provision-set realign` overwrites the engine half.
+* **The deed carries the CI-gate required-check list; the mint emits the suite profile; a drift gate keeps them equal (stage 1; owner ruling 2026-12-01, "Mint emits both").**
+  `rsr-template-repo_chora.deed` gains a `(ci-gate (check :job … :workflow …) …)` clause with the 14 checks of
+  the suite profile at the pinned commit (byte-identical when emitted). `scripts/ci-gate-drift.sh` is the one helper:
+  `check` (run by `just ci-gate-drift` and the new `ci-gate-drift.yml`) fails closed unless the clause equals the profile at
+  the commit that both `ci-gate.yml` jobs pin; `emit` writes the JCS profile through `deed_lint.js --ci-gate-profile` (fetched
+  at a pinned standards commit and verified by SHA-256; the pin is an unmerged standards commit, to be bumped on merge).
+  `just repo-init` ends by writing `build/ci-gate-profile/<owner>/<repo>.json` (gitignored) and printing the submission
+  steps; until the suite carries that profile, `CI/gate` fails closed. The mint now needs bun, jq and curl
+  (`scripts/check-mint-tools.sh` refuses before writing), and `estate-rules.yml` installs Bun before its first mint.
+  Tests: `tests/workflows/ci_gate_drift_test.sh`, a preflight control, and `tests/e2e/use_template_mint_test.sh` (c2).
+  Stage 2 (the suite runs the comparator) is not part of this. Docs: `.github/workflows/README.adoc`.
+* **`just upgrade`: the update half of the mint (draft, proposal-backed).** `scripts/upgrade-mint.sh`
+  replays a minted repo's own mint at its recorded pin (base) and at a newer template commit
+  (theirs) and three-way-merges both into the repo. Dry run by default; `--apply` makes one
+  local unsigned commit on a new branch, conflicts keep their markers, `--rollback` undoes it.
+  Licence files, SPDX/copyright lines, the chora deed (but for three pin lines), tool-owned files
+  and every `(variant (paths))` declaration are never written. `scripts/survey-template-staleness.sh`
+  (reproducible count of files equal to an older template version, trees only) and
+  `scripts/infer-template-pin.sh` (evidence for a pin, ambiguous when it must be). Tests:
+  `tests/e2e/upgrade_test.sh` (two repos minted from `c7a524c`; licence negative test with a
+  mutation check) and `tests/workflows/survey_staleness_test.sh`. Design, measured count and
+  owner decisions: `docs/proposals/template-upgrade.adoc`. Run on no real repository.
+* **`check-lock-sync.sh` understands de-onboarded gate callers (clause 7).** A workflow whose
+  header carries the comment `DE-ONBOARDED from actions.lock` and that calls a reusable workflow at
+  job level is satisfied by an EMPTY lock entry, even when another workflow uses the same
+  `owner/repo@ref` as a step action (cicd-squabbler: "refs missing from the lockfile" after the entry
+  was emptied). An entry that lists that reusable is flagged as a leaf record. The marker is read
+  from each workflow, not from a list; unmarked workflows keep clauses 1-6 unchanged. Controls in
+  `tests/workflows/check_lock_sync_test.sh`, including the fe22bbc and cfadcf9 startup-failure classes.
+
+==== Changed
+
+* **The image and default service name rule is defined once, in `scripts/image-name.sh` (owner ruling 2026-11-17).** `just repo-init` (the default
+  service name) and the container recipes' `image` variable each had a copy of "lower case, `.` and `_` become `-`", held together by a test that ran
+  lines cut out of `repo-init.just` through `eval`, which the advisory panic-attack scan flags. Both now call the script, so they cannot differ, and
+  `tests/workflows/container_image_name_test.sh` tests it with fixed values and checks that neither caller keeps a copy. The names produced are
+  unchanged. `just` computes `image` on every recipe run, so a tree without the script fails on every recipe (`just --list` still works): there is no
+  fallback. A child that takes the new `container.just` needs the script with it.
+* **`estate-rules.yml` is split so no job comes near its 30-minute limit (owner ruling 2026-12-07).**
+  One job ran about 23 of 30 minutes and was cancelled by the limit on slow runners (twice, always in
+  a late step). The three end-to-end mint steps (867 of about 1385 seconds) now run in `estate-rules-e2e`,
+  in parallel with `estate-rules-core` (every other step). The job id `estate-rules`, which the CI gate and
+  the required contexts name, is kept as a final job that needs both and fails if either did not succeed.
+  Every step is unchanged (same name, same command; the tool installs the mints need are repeated in the
+  new job). `tests/workflows/kyaml_ratchet_test.sh` now reads the steps of `estate-rules-core`. The core job also gains the step that runs `tests/workflows/check_no_placeholders_test.sh` (the test arrives with the placeholder SIGPIPE fix; owner ruling: its wiring rides in this gate-file change, so that fix must land first).
+* **The template pins one Agda: 2.8.0.2 (owner ruling 2026-12-07).** The `agda` stage of `build/proofs/Containerfile` installs the official release binary (fixed URL, SHA-256-checked) instead of Ubuntu apt's 2.6.3; `proofs.yml` asserts `AGDA_WANT: 2.8.0.2`; `scripts/provision-agda-stdlib.sh` now requires exactly that Agda (`AGDA_VERSION_WANT`, replacing the `AGDA_MIN_VERSION` floor); the MANIFEST records the 2.8.0.2 recheck. Downstream repos pick it up through template-drift PRs.
+
+==== Removed
+
+* **pre-commit.ci retired; its checks run in CI.** Owner ruling 2026-11-24: the
+  hosted pre-commit.ci app is retired estate-wide. `ci/.pre-commit-config.yaml`,
+  the root symlink, `tests/shape/pre_commit_shim_test.sh` and
+  `tests/shape/shellcheck_severity_lockstep_test.sh` are removed (one source of
+  truth: `quality.yml` states the shellcheck policy; a second copy needed a
+  lockstep test). The former hooks that had no gate now have one:
+  `scripts/check-hygiene.sh` (YAML and TOML parse, merge markers, files over
+  1024 KB) with a must-fail self-test, run by `just hygiene`, `quality.yml` and
+  `estate-rules.yml`; the EditorConfig step in `quality.yml` is blocking and uses
+  `-disable-indent-size` (it was `continue-on-error` and bare); `estate-rules.yml`
+  runs the CLAUDE.md arrival-pack check on the real tree. `ci/README.adoc` maps
+  every former hook to the check that replaces it.
+
+==== Added
+
+* **The drift gate derives its own declarations.** `check-mint-drift.sh
+  --emit-paths` prints the `(variant (paths …))` clause that declares every
+  finding of a replay of the mint; `--write-paths` writes it through
+  `deed-clause.sh` and checks again. Existing entries are kept; new additions
+  and removals collapse to the shallowest directory holding nothing the other
+  side has (a directory entry stays a checked claim); a divergence is always
+  one file. A wrong declaration is refused by name, never rewritten. First
+  measured on catachresis-colloquium/cytoville (611 tracked files, 479
+  byte-identical to the replay): its 131 undeclared findings (88 added, 40
+  diverged, 3 removed) became 36 added and 7 removed entries and 44 diverged
+  files, green under the gate as it was before this change as well as after.
+* **`(mint-answers :schema-version "1")`.** The answers say how they are read;
+  `replay-mint.sh` and `check-mint-drift.sh` read schemas 0 (none recorded)
+  and 1, and refuse any other before minting.
+* **`(provenance :derived-from-commit)` on a chain mint.** The parent's commit,
+  found by tree equality in its history (`resolve-template-pin.sh`, from
+  `RSR_PARENT_URL` or the parent's forge), so a chain child can later be
+  re-derived when its parent moves. Unresolvable stops the chain before it
+  writes; `RSR_ALLOW_UNPINNED=1` records `UNASSIGNED`, as for a root mint.
+
+==== Changed
+
+* **The CI gate callers are re-pinned to proven-cicd-and-workflows `82b8af756db52ae003fe96813c4252668089ee25` (ordered 2026-12-05, as relayed by the owner's thread), and the folded tamper-guard caller is deleted.**
+  The suite folded the tamper guard into the gate (hyperpolymath/proven-cicd-and-workflows#163): the gate publishes
+  one `CI/gate` status, the separate `CI/gate-tamper-guard` context is no longer written, and the suite's
+  `ci-gate-tamper-guard.yml` reusable no longer exists at the new pin, so
+  `.github/workflows/ci-gate-tamper-guard-caller.yml` and its `actions.lock` entry are removed. `ci-gate.yml`
+  gains `checks: read` and the template's `if:` (an `in_progress` event is admitted only for a re-run). `ci-gate.yml` is now byte-identical to the suite template rendered at the pin: the repository's own comments and its curated 12-workflow `workflow_run` list (`completed` only) are replaced by the template's `["**", "!CI gate"]` with `completed` and `in_progress`. `tests/workflows/squabble_gate_test.sh` and the other references are updated.
+  `gate-pr` also takes the suite template's Dependabot exclusion (`github.event.pull_request.user.login != 'dependabot[bot]'`) and its own
+  `permissions:` block (statuses write, actions, contents, pull-requests and checks read); the squabble gate test checks both, with three new mutants.
+* **Lint policy stated once, in the gates.** `editorconfig-checker` runs with
+  `-disable-indent-size` (Caddyfiles take tabs in `.editorconfig`); a handful of
+  files with stray trailing whitespace, one tab and two missing or extra final
+  newlines were fixed by hand, and `.envrc` gained a `# shellcheck shell=bash`
+  directive. (These were first written as pre-commit hook settings; the hooks
+  are gone, see Removed.)
+
+==== Fixed
+
+* **`tests/interface-pruned-test.sh` failed in every pruned minted child.** It asserted "this template is not pruned", which is false in a
+  `rust-cli`, `julia-library` or `docs` mint (the scaffold is declared removed there), so `tests/proven_suite_test.sh` failed in each. It now
+  asserts the state of the tree it runs in: scaffold present means never pruned; absent means the deed must declare it.
+* **`scripts/prune-dependabot-ecosystems.rs` is clippy-clean** (`manual_pattern_char_comparison`, 4 sites; char arrays as patterns, no behaviour change), so
+  `clippy -D warnings`, the estate Rust lint, can gate the helpers.
+* The CLAUDE.md arrival pack told every repo that there are no `.a2ml` files
+  and that ANCHOR, AGENTIC, ECOSYSTEM, STATE, NEUROSYM and PLAYBOOK are deed
+  clauses. That is false in a repo that took the pack while its remaining A2ML
+  waits for conversion (found re-syncing `CoprocessorRuntime.jl`: 39 tracked
+  `.a2ml` files, a deed without `(agentic)`, `(neurosym)`, `(playbook)` or
+  `(bot-directives)`). `extract.sh` now reports the tracked `.a2ml` files and
+  the clauses the deed has, and `arrival-pack.ncl` states only what they show:
+  the count of legacy files (read-only pending conversion), the clauses
+  present, and for an absent clause that it is not yet in the deed, with the
+  legacy file named only where it is tracked. This template gets the same
+  bytes as before. A deed that has a clause without the field the pack reads
+  from it (a `(status)` with no `:phase`) now renders "not declared" where it
+  rendered an empty value. Outside a git work tree the files are found on
+  disk and the region says "contains", not "tracks". Controls:
+  `tests/workflows/arrival_pack_derived_facts_test.sh`.
+* `scripts/deed-field.sh` took a field's list value for a clause: in a deed
+  with `:example (agentic)` and no `(agentic)` clause, `--has DEED agentic`
+  was true, and a path lookup could read the list instead of a real clause
+  that followed it. A parenthesis after a keyword is that field's value
+  (deed.abnf), and the reader now skips it. Every clause path of this repo's
+  deed reads the same as before.
+* `extract.sh` accepted a deed with content after its closing `)`, which
+  standards `deed_lint.js` rejects. `scripts/deed-field.sh --strict` now
+  checks that the deed is exactly one form, and `extract.sh` refuses one that
+  is not. Whitespace and comments after the form stay allowed. `--strict`
+  checks token boundaries; it does not replace the linter, which also refuses
+  a tab and a last comment with no line end.
+* `just container-build`, `container-push` and `container-run` tagged the image
+  with the project name as written, an invalid reference for a name with
+  capitals (any Julia package). They use a lower-cased `image` variable, by
+  repo-init's default-service-name rule (`.` and `_` become `-`). Controls:
+  `tests/workflows/container_image_name_test.sh`.
+* The `validate-claude-md` pre-commit hook did not run when
+  `scripts/deed-field.sh`, the reader `extract.sh` depends on, changed, nor
+  when a commit only added or removed a tracked `.a2ml` file. It now runs on
+  every commit (`always_run`).
+* The container workflow's best-effort Trivy step scanned
+  `<repository name>:latest`; it scans the reference the plain build tags
+  (`just --evaluate image`).
+* **A `CI/gate` publisher may not filter `workflow_run` by branch.**
+  GitHub applies `branches` and `branches-ignore` to the triggering run's
+  branch, so a filtered publisher never posts the status on a PR head and the
+  PR waits for ever. `check-required-contexts.sh` now refuses any such filter
+  except `branches: ["**"]`; negative fixtures cover both keys.
+* The CI gate reusable is re-pinned to hyperpolymath/proven-cicd-and-workflows
+  `a0760cea695a815a96b3944f3d03ee015da856d0`, a commit on the suite's `main`
+  (hyperpolymath/proven-cicd-and-workflows#164), up from `09878f2`, a commit on
+  the closed suite branch of #144. The new pin keeps the emoji-safe status
+  description (4-byte characters are replaced before the 140-character clip)
+  and adds retry with back-off on API rate limits, a per-commit concurrency
+  group in the reusable, and a sweep that stops when rate-limited.
+  `ci-gate.yml`, `ci-gate-tamper-guard-caller.yml`, `actions.lock` and
+  `tests/workflows/squabble_gate_test.sh` are updated to match.
+
+* The four quarantined Idris2 ABI proof modules
+  (`verification/proofs/idris2/ABI/{Layout,Platform,Pointers,Compliance}.idr`)
+  now compile under Idris 2 0.8.0 with no holes and no escape hatch, and are
+  `gated` in the MANIFEST; nothing is quarantined. `Layout` and `Platform`
+  lacked `import Data.Nat` (and `lteRefl` is gone from base; `reflexive` is
+  used). `FieldAligned` and `CABICompliant.sizeAligned` applied `SIsNonZero`
+  to an arbitrary alignment, which cannot typecheck; they now use
+  `ABI.Layout.Aligned`, which carries an erased non-zero witness, so an
+  alignment of 0 can no longer count as aligned (`zeroAlignmentNeverAligned`).
+  In `Pointers`, `nonNull` stays erased: `safePtrNeverNull` reruns the
+  decidable `ptr /= 0` test and refutes the other branch with the erased
+  witness, and `handlePtrEq` uses uniqueness of `So` proofs. These modules are
+  still template examples, not evidence for a minted repo's own claims.
+* The K9 badge publisher failed on every push to `main` in minted repos: it
+  wrote straight to the `governance-badges` branch, and the estate's
+  `Branch-Floor` ruleset (all branches, `code_coverage` requires a pull
+  request) refused it with HTTP 409. The badge is now staged by the `badges`
+  job (`governance-badge.js stage`, `contents: read` only) and deployed with
+  the GitHub Pages site by `pages.yml` (now triggered by Dogfood Gate
+  completing on `main`), at `https://<owner>.github.io/<repo>/badges/k9.json`.
+  The ruleset is satisfied, not bypassed. Minted repos need Pages enabled with
+  source "GitHub Actions"; `pages.yml` lost its `push` and `workflow_dispatch`
+  triggers. The helper's old `publish` route is no longer used by any workflow
+  and is left in place for a follow-up removal.
+
+==== Added
+
+* `benches/template_bench.sh` explains a slow benchmark instead of reporting
+  one median. In `--json` and `--csv` mode it prints each workload's warm-up
+  and sample times on stderr (`bench-samples: …`), and when a median is over
+  the regression gate's absolute limit (2.5x the workload's mean in
+  `benches/baseline.json`) it runs the workload once more with xtrace and
+  prints the commands that took 5 ms or more (`bench-diag: …`). The document
+  on stdout and the exit codes are unchanged. Added after one CI run rated
+  `root_shape` at 10x its baseline with nothing in the log to say why.
+  The trace stamps each command in the process that runs it
+  (`PS4='+ $EPOCHREALTIME '`), so a reader that is descheduled cannot shorten a
+  gap, and the last command's gap ends at the workload's own end time. A line
+  with no stamp (bash ignores an inherited `PS4` as root) is stamped when it
+  arrives, as before.
+* **A deed must name the repository it is checked out as.**
+  `scripts/check-identity-matches-repo.sh` fails when the deed's
+  `:canonical-name`, file name, `(identity :owner)`, `(forges :github)` or
+  `:repo-uuid` do not agree with the repository (`$GITHUB_REPOSITORY`, else the
+  git origin, else the directory name; `scripts/repo-slug.sh` is now the one
+  definition, shared with `is-template-tree.sh`). The id is recomputed as the
+  UUIDv8 of the birth path `github.com/<owner>/<name>`, in the domain
+  `chora-registry` or `gv-clade-index`. A renamed repo keeps its id and
+  records the old name in `(lineage :previous-names)`; a transferred repo
+  fails, because the deed cannot yet record a previous owner; a fork fails in
+  its own CI. There is no allow-list. Run in `estate-rules.yml` beside
+  `check-identity.sh`, which checks only the literal form and passed repos
+  that still carried the template's deed. The mint end-to-end test now
+  requires a fresh mint to pass it.
 
 * **Chain minting: a minted repo can be minted again.** "Use this template"
   on a minted repo now mints correctly (owner ruling 2026-11-04, after the
@@ -104,7 +435,60 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
   holding byte 0x01 (the deed reader's record separator) is refused like one
   holding a newline.
 
+==== Changed
+
+* `CI/gate` now also starts on `pull_request`, and a tamper guard is added.
+  `.github/workflows/ci-gate.yml` is rewritten from the suite's
+  `templates/ci-gate-caller.yml`: a same-repository `gate-pr` job on
+  `pull_request` posts `CI/gate` on the pull request that adds or changes the
+  gate, beside the existing `workflow_run`, `schedule` and `workflow_dispatch`
+  job `gate` (which skips `pull_request`). The new
+  `.github/workflows/ci-gate-tamper-guard-caller.yml` calls the suite's guard on
+  `pull_request_target`: a pull request that touches a gate file fails
+  `guard / check` until the owner applies the label `gate-change-approved`. The
+  guard is not a required context yet. Both callers pin
+  hyperpolymath/proven-cicd-and-workflows at `d2140a5a789e4ebec52f1bab0074181012660c3b`,
+  a provisional pin on a suite pull request branch (a placeholder until that pull request merges);
+  `actions.lock` is edited by hand to match (`gh actions-lock` v0.2.0 cannot lock
+  cross-repository reusable workflows) and `scripts/check-lock-sync.sh` is the
+  authority. `tests/workflows/squabble_gate_test.sh` section 5b asserts the new
+  triggers, the jobs and their pins, and the guard caller's shape.
+* **Agda proofs use PROOF-POLICY §2.1's invocation.** `scripts/check-proofs.sh
+  agda` runs `agda --safe --without-K --cubical-compatible`, the canonical
+  theory invocation (metadatastician/standards `3-practice/PROOF-POLICY.adoc`
+  §2.1), instead of `agda --safe`. Every repository minted from the template
+  inherits the gate, so this is the source of the fix that
+  hyperpolymath/resource-algebra#19 and hyperpolymath/occupancy-types#18 make
+  to their copies. `Properties.agda` checks under the new flags (Agda 2.6.3,
+  standard library 1.7.3); the manifest records it.
+
+
 ==== Fixed
+
+* **Mint, drift gate and chain mint: the review findings left open on #275
+  and #277.**
+** An answer holding byte 0x01, the deed reader's record separator, is
+   refused before the first write.
+** The drift gate and the pre-mint check compare a symlink's target byte for
+   byte (a trailing newline was stripped) and the execute bit git records
+   (the owner's), not `-x`, which as root is true for a file only its group
+   or others may execute.
+** The repo uuid is derived the same on every machine
+   (`scripts/uuid5-url.sh`: sha1sum, shasum or openssl, equal to
+   `uuidgen --sha1`); without uuidgen it used to be `UNASSIGNED`, which a
+   replay then reported as drift. `deed-field.sh --uuid` falls back to it.
+** A divergent legacy `.well-known/` file is quarantined under the mint
+   date (`migrate-wellknown-to-www.sh --date`), so a later replay names it
+   the same.
+** Replays keep a file the template tracks although its `.gitignore`
+   matches it, and refuse a template commit whose checkout does not read
+   back as its own tree, instead of replaying it inexactly.
+** A chain mint holds the parent's original deed name as identity (a parent
+   that renamed its deed chain-mints), refuses a carried generator that
+   edits the deed, and fetches a partial clone's pinned files while the
+   user's git configuration (credentials, `insteadOf`) still applies.
+** A minted repo without `scripts/chain-mint.sh` is refused, never minted as
+   a template.
 
 * **repo-init follow-ups to #251 (the Codex review it merged before).**
 ** Re-minting a minted repo silently inherited its parent's author, contacts
@@ -235,9 +619,10 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
    unresolvable tree aborts the mint (`RSR_TEMPLATE_URL`,
    `RSR_TEMPLATE_COMMIT`, `RSR_ALLOW_UNPINNED=1` for the exceptions);
 ** the template's name, owner and deed file are derived from the checkout
-   (Justfile, then remote), not hardcoded, so a mint from a minted repo works
-   (ported from lintel#9, which did not merge; its removal of the
-   `[YOUR-REPO-NAME]` deed seds was not ported, since only they fill it);
+   (the root Justfile, else `RSR_TEMPLATE_SLUG`; never the git remote, which in
+   a "Use this template" child names the child), not hardcoded (ported from
+   lintel#9, which did not merge; its removal of the `[YOUR-REPO-NAME]` deed
+   seds was not ported, since only they fill it);
 ** every rewrite pass and completeness check reads one file list: the
    repository's own files (`git ls-files`, plus untracked not-ignored), minus
    `.machine_readable/mint-verbatim.txt`. The strip pass no longer edits
@@ -346,7 +731,7 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
    mise tools rather than each language's binaries;
 ** `check-mint-tokens.sh` treated "no build/just/repo-init.just" as proof of a
    minted tree — but that recipe is carried verbatim into every child, so no child
-   was ever recognised and an unfilled `Cytoville` passed (and
+   was ever recognised and an unfilled `{{PROJECT_NAME}}` passed (and
    `survey-template-damage.sh` reported such repositories token-clean). The marker
    is `archetypes/`, which the mint deletes;
 ** `archetypes/*/prune.txt` dropped only `build/container/`, so a minted Julia
@@ -568,7 +953,7 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
   `relock-standards-pin.sh` at `75bd599` gave the nine records the same tags.
   No commit changes: each tag was checked to point at its recorded commit.
 * The mint's self-name pass keeps issue references. It rewrote
-  `cytoville#N`, a reference to this template's own issue, into
+  `rsr-template-repo#N`, a reference to this template's own issue, into
   `<child>#N`, which names an issue of the child that does not exist or is
   unrelated. resource-algebra carried such references after its mint.
   `tests/workflows/self_name_pass_test.sh` (wired into Estate Rules) runs

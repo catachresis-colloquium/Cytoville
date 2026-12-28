@@ -4,7 +4,7 @@
 #
 # fork-governance.yml — PR-time entry point for DEED syntax, K9-DEED L0–L2
 # conformance, the gitbot-fleet report-backs, and THE Hypatia verdict grid.
-# Everything is pinned to metadatastician/standards@e064539116c2dcfdf282a4749dbd58c69961c7e6.
+# Pinned to metadatastician/standards@f0b3cd4c464d33e1584f8528c17bce104555e256 throughout (DEED and K9 lanes and the verdict-grid renderer).
 #
 # ── HOW THIS FILE RELATES TO THE SCANNERS (read before editing) ──────────────
 #
@@ -20,8 +20,8 @@
 #        .github/workflows/static-analysis-gate.yml -> artifact `static-analysis-findings`
 #                                                     (panic-attack and pons status
 #                                                      envelopes, patch bridge, unified)
-#      A producer states its own gate. Hypatia gates on critical; panic-attack
-#      gates on critical; pons is advisory. No other workflow repeats those
+#      A producer states its own gate. Hypatia gates on critical; pons gates on
+#      ERROR; panic-attack is advisory. No other workflow repeats those
 #      decisions: this file never fails on a finding, so a pull request cannot be
 #      blocked twice for one finding, and no gate is suppressed here either —
 #      the producer's own check still goes red.
@@ -84,15 +84,15 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Checkout canonical DEED validator
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: metadatastician/standards
-          ref: e064539116c2dcfdf282a4749dbd58c69961c7e6
+          ref: f0b3cd4c464d33e1584f8528c17bce104555e256
           path: .standards-deed
           sparse-checkout: |
             1-formats/deed
@@ -101,15 +101,24 @@ jobs:
           persist-credentials: false
 
       - name: Setup Bun runtime
-        uses: oven-sh/setup-bun@v2.2.0
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.3.12'
 
       - name: Validate DEED manifests and block retired .a2ml files
         env:
-          BASE_REF: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.base_ref }}
+          BASE_REF: ${{ github.base_ref }}
+          # On a merge-queue commit github.base_ref is empty, which would skip the shrink-only
+          # comparison below: the base is the queue's base commit instead, and it must be valid.
+          EVENT_NAME: ${{ github.event_name }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [ "$EVENT_NAME" = merge_group ]; then
+            [[ "$MG_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::merge_group base_sha is not a 40-hex commit (got '$MG_BASE_SHA'); no base to bound the A2ML ledger with"; exit 1; }
+            BASE_REF="$MG_BASE_SHA"
+          fi
           STANDARDS_ABS="$PWD/.standards-deed"
           rm -rf "$RUNNER_TEMP/standards-deed"
           mv "$STANDARDS_ABS" "$RUNNER_TEMP/standards-deed"
@@ -123,7 +132,12 @@ jobs:
           # a new ledger entry through exactly when it cannot be checked.
           A2ML_BASE=""
           if [ -n "$BASE_REF" ]; then
-            if ! git fetch -q --depth=1 origin "$BASE_REF"; then
+            # Authenticate the fetch. The checkout above sets persist-credentials: false,
+            # so an anonymous fetch works only for public repositories; this gate must
+            # also run on private ones. The header form keeps the token out of .git/config
+            # (the same pattern as lock-sync-gate.yml).
+            AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)"
+            if ! git -c http.extraheader="${AUTH}" fetch -q --depth=1 origin "$BASE_REF"; then
               echo "::error::could not fetch the base branch $BASE_REF to bound the A2ML ledger"
               exit 1
             fi
@@ -142,15 +156,15 @@ jobs:
       NICKEL_SHA256: '9cba4dd65ae9915ec61f73033aafcff307a377665a83fd8f530df086763318cb'
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Checkout canonical K9 validator and contract
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: metadatastician/standards
-          ref: e064539116c2dcfdf282a4749dbd58c69961c7e6
+          ref: f0b3cd4c464d33e1584f8528c17bce104555e256
           path: .standards-k9
           sparse-checkout: 1-formats/k9
           sparse-checkout-cone-mode: true
@@ -202,7 +216,7 @@ jobs:
       contents: read
     env:
       # hyperpolymath/gitbot-fleet commit whose driver and adapters run.
-      FLEET_REF: e44af8144789594fcce891ccc7b77fc9a464a520
+      FLEET_REF: 14892a53a0c2c38c7a6dd44964b796ef3044e626
       # panic-attack commit for panicbot. Deliberately the SAME commit
       # static-analysis-gate.yml builds: panicbot is not enrolled today (the
       # grid's own panic-attack row already grades that scanner, so a second
@@ -214,13 +228,13 @@ jobs:
       PANIC_ATTACK_SHA: b5530834a839734d1d181bfe6edb0d43d4233cf4
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
 
       - name: Checkout gitbot-fleet at the pinned commit
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: hyperpolymath/gitbot-fleet
           ref: ${{ env.FLEET_REF }}
@@ -258,7 +272,7 @@ jobs:
       # actions appear in this job, as in gitbot-fleet's reusable.
       - name: Cache adapter builds
         if: steps.plan.outputs.build == 'true'
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -279,7 +293,7 @@ jobs:
 
       - name: Restore panic-attack build cache
         if: steps.plan.outputs.panicbot == 'true'
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.panic-attack
           key: panic-attack-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.PANIC_ATTACK_SHA }}
@@ -307,7 +321,7 @@ jobs:
 
       - name: Upload the report-backs
         if: ${{ always() }}
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fleet-report-backs
           path: ${{ runner.temp }}/report-backs
@@ -320,7 +334,7 @@ jobs:
   verdict:
     name: Fork governance verdict
     needs: [deed, k9, fleet]
-    if: always()
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -337,7 +351,7 @@ jobs:
       # write-scoped token. Publishing lives in verdict-grid-publish.yml, which
       # checks out the default branch.
       - name: Checkout the scanned revision's lane script (read-only token)
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TARGET_SHA }}
           persist-credentials: false
@@ -351,10 +365,10 @@ jobs:
       # scripts/verdict-grid-lane.sh. A copy would be a second implementation of
       # the estate's grid that could drift from the tested one.
       - name: Checkout the verdict grid renderer at the pinned standards commit
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: metadatastician/standards
-          ref: e064539116c2dcfdf282a4749dbd58c69961c7e6
+          ref: f0b3cd4c464d33e1584f8528c17bce104555e256
           path: .standards-grid
           persist-credentials: false
           sparse-checkout: |
@@ -385,7 +399,7 @@ jobs:
       # reading and the reason the grid can be trusted when it is green.
       - name: Download the fleet report-backs
         continue-on-error: true
-        uses: actions/download-artifact@v8.0.2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fleet-report-backs
           path: ${{ runner.temp }}/evidence/fleet-report-backs
@@ -438,9 +452,10 @@ jobs:
             --url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             --enrolment .gitbot-fleet/enrolment.json
             --hypatia "$ev/hypatia-scan-findings/hypatia-findings.relativized.json"
+            --hypatia-sarif "$ev/hypatia-scan-findings/hypatia.sarif"
             --panic "$ev/static-analysis-findings/panic-attack-findings.json"
             --pons "$ev/static-analysis-findings/pons-findings.json"
-            --hypatia-ref be98f74ce93df200752f3798efa1305bfa3e0e10
+            --hypatia-ref 6693f9aed8e4383f78a3d01b600b32663bf7a45c
             --panic-ref b5530834a839734d1d181bfe6edb0d43d4233cf4
             --pons-ref 51b8920f541782ceb9465ea3f0d33c96104fc1fb
           )
@@ -450,7 +465,7 @@ jobs:
 
       - name: Upload the verdict grid
         if: ${{ always() }}
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verdict-grid
           path: ${{ runner.temp }}/verdict-grid
@@ -483,7 +498,7 @@ jobs:
             echo ""
             echo "The grid itself is in the \`verdict-grid\` artifact and, on a pull request, in the"
             echo "comment maintained by verdict-grid-publish.yml. A grid state of red or purple is reporting: Hypatia"
-            echo "and panic-attack gate on critical in their own workflows."
+            echo "gates on critical and pons on ERROR in their own workflows; panic-attack is advisory."
           } >> "$GITHUB_STEP_SUMMARY"
           failed=""
           [ "$DEED_RESULT" = "success" ] || failed="${failed} deed=${DEED_RESULT}"

@@ -21,6 +21,10 @@ predecessors did.
 | yes
 | code-hygiene gate allowlist; template scaffolds are seams, not debt
 
+| `.claude/`
+| optional
+| Claude Code project state (checkpoints, history) — created by the tool itself
+
 | `.clinerules`
 | yes
 | AI editor rules. Cline reads them from the project ROOT, so the copies formerly under .machine_readable/ai/ were inert (.cursorrules and .windsurfrules were retired 2026-10-26)
@@ -47,7 +51,7 @@ predecessors did.
 
 | `.gitbot-fleet/`
 | yes
-| fleet enrolment manifest + report-backs/ (empty in git; filled per run by the fork-governance fleet job). Read by the Hypatia verdict grid at this path and no other
+| fleet enrolment manifest, read by the Hypatia verdict grid at this path and no other. report-backs/ stays empty in git: the grid reads envelopes only from the run's fleet-report-backs artifact, never from the checkout
 
 | `.github/`
 | yes
@@ -81,6 +85,18 @@ predecessors did.
 | yes
 | git reads .mailmap from the worktree root only
 
+| `.proven.toml`
+| yes
+| the proven umbrella gate reads its manifest (schema proven/manifest/v1) from the repo root only: categories, N/A reasons, bench targets
+
+| `.shellcheckrc`
+| yes
+| one declared shellcheck config for the whole repo (external-sources, SCRIPTDIR); shellcheck reads it only from the script's directory or a parent
+
+| `.uuid-v8-exempt`
+| optional
+| scripts/check-uuid-v8.sh reads this exact root path: the negative-control tests that hold #u5 on purpose (owner-approved 2026-11-14)
+
 | `CHANGELOG.adoc`
 | yes
 | AsciiDoc is the estate-standard documentation format
@@ -102,24 +118,28 @@ predecessors did.
 | estate docs gate (standards scripts/check-docs-presence.sh) requires CONTRIBUTING at the ROOT; this is the copy it verifies
 
 | `Cargo.lock`
-| yes
-| Exact Rust dependency graph
+| optional
+| rust-cli archetype: `just repo-init` generates it (cargo generate-lockfile) because the minted CI builds with --locked
 
 | `Cargo.toml`
+| optional
+| rust-cli archetype: Cargo reads the package manifest from the package root only; the overlay mints it from Cargo.toml.in
+
+| `EXPLAINME.adoc`
 | yes
-| Rust workspace entry point
+| engineering guide, published at the repository root
 
 | `Justfile`
 | yes
 | thin; delegates phases to build/just/*.just
 
 | `LICENSE`
-| optional
-| forge-facing copy of LICENSES/MPL-2.0.txt. Optional, not required:
+| yes
+| the single canonical licence file (cytoville: AGPL-3.0-or-later, see README.adoc); GitHub licence detection reads only this name, and a second licence file would drift
 
 | `LICENSE.adoc`
 | yes
-| the licence (MPL-2.0); renamed from LICENSE to the estate AsciiDoc format 2026-10-26
+| cytoville keeps its MPL-2.0 AsciiDoc licence text: licence-bearing files change only by the owner's hand (CLAUDE.md doctrine 6); the template deleted it in rsr-template-repo#571
 
 | `LICENSES/`
 | yes
@@ -147,11 +167,11 @@ predecessors did.
 
 | `build/`
 | yes
-| build orchestration: just/ phase modules, container/, docs-seed/, templates/, guix.scm (canon 1.2.1 guix-primary template_ref = build/)
+| build orchestration: just/ phase modules, container/, docs-seed/, templates/, guix.scm (canon 1.2.1 guix-primary template_ref = "build/")
 
 | `ci/`
 | yes
-| .gitlab-ci.yml + .pre-commit-config.yaml; ci/README.adoc records the out-of-band GitLab project setting these require
+| .gitlab-ci.yml; ci/README.adoc records the out-of-band GitLab project setting it requires, and the hook-to-check map of the retired pre-commit config
 
 | `contracts/`
 | yes
@@ -195,11 +215,11 @@ predecessors did.
 
 | `mise.lock`
 | yes
-| makes latest concrete: version + per-platform checksum; mise reads it beside mise.toml
+| makes "latest" concrete: version + per-platform checksum; mise reads it beside mise.toml
 
 | `mise.toml`
 | yes
-| the toolchain: every tool at latest (PROVISIONING-STANDARD §4)
+| the toolchain: every tool at "latest" (PROVISIONING-STANDARD §4)
 
 | `profiles/`
 | yes
@@ -253,6 +273,7 @@ your own repo - but do not read their emptiness as neglect here.
 
 [cols="1"]
 |===
+| `.machine_readable/ai/`
 | `.machine_readable/bot_directives/`
 | `.machine_readable/descriptiles/anchors/`
 | `.machine_readable/scripts/verification/`

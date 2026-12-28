@@ -91,8 +91,16 @@ log_pass "Template cloned to $TEST_REPO_PATH"
 # Local ignored agent state is not part of the template product. A filesystem
 # copy sees it anyway, unlike a real GitHub-template instantiation, and can make
 # the placeholder gate judge unrelated nested worktrees. Remove it from the
-# fixture before exercising the mint.
-rm -rf "$TEST_REPO_PATH/.claude"
+# fixture before exercising the mint. Remove only the IGNORED paths: tracked
+# files there (.claude/settings.json, .claude/hooks/) are template content, and
+# dropping them gives a tree that matches no template commit.
+git -C "$TEMPLATE_ROOT" ls-files -z --others --ignored --exclude-standard --directory -- .claude \
+    | (cd "$TEST_REPO_PATH" && xargs -0 -r rm -rf --)
+CLEAN_STATUS=("${PIPESTATUS[@]}")
+if [ "${CLEAN_STATUS[0]}" -ne 0 ] || [ "${CLEAN_STATUS[1]}" -ne 0 ]; then
+    log_error "could not remove ignored .claude/ state from the fixture"
+    exit 1
+fi
 
 # Remove .git directory for clean state, then re-init as the INSTANTIATED repo.
 #
@@ -152,6 +160,26 @@ if ! grep -q 'repo slug must be lowercase alphanumeric words separated by single
     exit 1
 fi
 log_pass "Invalid Guix package slug rejected before instantiation"
+
+# The slug becomes the FFI export prefix ({{project}} -> <slug>_init), and a C
+# or Zig identifier cannot start with a digit. A digit-led slug must be refused.
+if (cd "$TEST_REPO_PATH" && \
+    RSR_NON_INTERACTIVE=1 \
+    PROJECT_NAME="$TEST_PROJECT_NAME" \
+    REPO="3d-thing" \
+    OWNER="$TEST_OWNER" \
+    AUTHOR="$TEST_AUTHOR" \
+    AUTHOR_EMAIL="$TEST_AUTHOR_EMAIL" \
+    just repo-init) > "$TEST_DIR/digit-slug.log" 2>&1; then
+    log_error "just repo-init accepted a digit-led slug, which yields an invalid C/Zig identifier"
+    exit 1
+fi
+if ! grep -q 'starting with a letter' "$TEST_DIR/digit-slug.log"; then
+    log_error "digit-led slug failed for the wrong reason"
+    cat "$TEST_DIR/digit-slug.log" >&2
+    exit 1
+fi
+log_pass "Digit-led slug rejected before instantiation"
 
 # Substitution is `just repo-init`'s job. This test MUST drive the real recipe:
 # a second, hand-rolled replacement list here would be a mock that silently
@@ -286,14 +314,14 @@ log_step "Checking for un-deleted template instruction blocks"
 # Over the repository's own files only (git-ignored copies are not this repo's),
 # minus the machinery the mint carries verbatim: the same manifest repo-init's
 # leftover check reads, so the two cannot disagree about what is exempt.
-LEFTOVER=$(cd "$TEST_REPO_PATH" && git ls-files --cached --others --exclude-standard \
+LEFTOVER=$(if cd "$TEST_REPO_PATH"; then git ls-files --cached --others --exclude-standard \
     | grep -vxF -f <(sed -e 's/#.*//' -e 's/[[:space:]]*$//' .machine_readable/mint-verbatim.txt | grep -v '^$') \
     | while IFS= read -r f; do
         [ -f "$f" ] && grep -q 'TEMPLATE INSTRUCTIONS' "$f" && echo "$TEST_REPO_PATH/$f"
-    done || true)
+    done || true; fi)
 if [ -n "$LEFTOVER" ]; then
     log_error "just repo-init left a TEMPLATE INSTRUCTIONS block in:"
-    echo "$LEFTOVER" | sed 's/^/    /' >&2
+    printf '%s\n' "    ${LEFTOVER//$'\n'/$'\n'    }" >&2
     exit 1
 fi
 
@@ -352,7 +380,7 @@ log_step "Verifying critical files have been instantiated"
 
 CRITICAL_FILES=(
     "README.adoc"
-    "docs/EXPLAINME.adoc"
+    "EXPLAINME.adoc"
     "Justfile"
 )
 
@@ -398,15 +426,18 @@ if [ -n "$A2ML_LEFT" ]; then
     exit 1
 fi
 log_pass "Mint carries no .a2ml file"
-# The template's identity must not survive into the mint: its clade, its
+# The template's identity must not survive into the mint: its clade (a mint
+# writes none: a clade placement is optional), its prefixed name, its
 # maturity, its uuid name, or an unfilled token.
 DEED_READ="$TEST_REPO_PATH/scripts/deed-field.sh"
 CHILD="$TEST_REPO_PATH/$CHILD_DEED"
-if [ "$(bash "$DEED_READ" "$CHILD" clade primary)" != "UNASSIGNED" ] \
+if bash "$DEED_READ" --has "$CHILD" clade \
+   || [[ -n "$(bash "$DEED_READ" "$CHILD" identity prefixed-name || true)" ]] \
    || [ "$(bash "$DEED_READ" "$CHILD" maturity level)" != "experimental" ] \
    || [ "$(bash "$DEED_READ" "$CHILD" status phase)" != "incubating" ] \
    || [ "$(bash "$DEED_READ" "$CHILD" ecosystem project)" != "$TEST_REPO_NAME" ] \
-   || [ "$(bash "$DEED_READ" "$CHILD" "" repo-uuid)" != "github.com/${TEST_OWNER}/${TEST_REPO_NAME}" ]; then
+   || [ "$(bash "$DEED_READ" --uuid "$CHILD")" != "$(bash "$TEST_REPO_PATH/scripts/uuid-v8.sh" chora-registry "github.com/${TEST_OWNER}/${TEST_REPO_NAME}")" ] \
+   || [ "$(bash "$DEED_READ" --typed "$CHILD" "" repo-uuid)" != "#uuid\"$(bash "$TEST_REPO_PATH/scripts/uuid-v8.sh" chora-registry "github.com/${TEST_OWNER}/${TEST_REPO_NAME}")\"" ]; then
     log_error "child deed still carries the template's identity, or lacks its own"
     exit 1
 fi
@@ -436,6 +467,35 @@ if [ "$CANON_N" != "1" ]; then
     exit 1
 fi
 log_pass "Child deed carries minimal (rsr-profile), (variant), (provenance) and one (canon)"
+
+# (rsr-profile (layout …)) is the layout standards check-rsr-profile.sh reads
+# (owner ruling 2026-11-16, rsr-template-repo#421). Every binding the child
+# carries names a path the child's tree has: a binding to a pruned module
+# would be STALE there. Read from the deed-field.sh token stream.
+CHILD_ATS=$(bash "$DEED_READ" --clause "$CHILD" rsr-profile/layout 2>/dev/null \
+    | awk '$0 == "A:at" { on = 1; next } on && $0 == ")" { on = 0; next } on && /^S/ { print substr($0, 2) }')
+while IFS= read -r at; do
+    [ -n "$at" ] || continue
+    case "$at" in
+        */) [ -d "$TEST_REPO_PATH/${at%/}" ] ;;
+        *)  [ -e "$TEST_REPO_PATH/$at" ] ;;
+    esac || { log_error "child (rsr-profile (layout …)) binds $at, which the mint does not carry"; exit 1; }
+done <<< "$CHILD_ATS"
+# The template binds its ABI package; a mint that keeps src/interface/ keeps
+# the binding with it.
+if [ -e "$TEST_REPO_PATH/src/interface/abi.ipkg" ] && ! grep -qx 'src/interface/abi.ipkg' <<< "$CHILD_ATS"; then
+    log_error "child keeps src/interface/abi.ipkg but its (rsr-profile (layout …)) lost the binding"
+    exit 1
+fi
+# The folded AI manifest names the child, not the template: standards
+# check-rsr-profile.sh accepts the (manifest …) clause for the 0-AI-MANIFEST
+# baseline only when its :project is the deed's :canonical-name.
+CHILD_NAME="$(bash "$DEED_READ" "$CHILD" "" canonical-name)"
+if [ "$(bash "$DEED_READ" "$CHILD" manifest project 2>/dev/null || true)" != "$CHILD_NAME" ]; then
+    log_error "child (manifest :project) is not its :canonical-name ($CHILD_NAME)"
+    exit 1
+fi
+log_pass "Child (rsr-profile (layout …)) names only paths it carries; (manifest :project) is $CHILD_NAME"
 
 #==============================================================================
 # WWW SITE-OPERATIONS BUNDLE (issue #53)

@@ -28,7 +28,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           submodules: recursive
@@ -85,7 +85,7 @@ jobs:
     uses: ./.github/workflows/e2e.yml
 
   rust-ci:
-    name: Rust standalone tools and workspace gate
+    name: "Rust standalone tools and workspace gate"
     needs: [windows-native, acceptance]
     if: ${{ always() }}
     runs-on: ubuntu-24.04

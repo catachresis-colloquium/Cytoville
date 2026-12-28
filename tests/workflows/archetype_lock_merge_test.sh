@@ -47,7 +47,7 @@ lock_ok() { bash "$repo/scripts/check-lock-sync.sh" "$1" >"$fixture/sync.log" 2>
 
 # Succeed when the file's leading comment block carries an SPDX line
 # (workflow-linter.yml, "Check SPDX Headers", verbatim).
-spdx_ok() { awk '/^# SPDX-License-Identifier:/ { found=1 } /^[^#[:space:]]/ { exit } END { exit !found }' "$1"; }
+spdx_ok() { awk '/^# SPDX-License-Identifier:/ { found=1 } /^[[:space:]]*[^#[:space:]]/ { exit } END { exit !found }' "$1"; }
 
 # Succeed when the file declares top-level permissions
 # (workflow-linter.yml, "Check permissions", verbatim).
@@ -119,9 +119,9 @@ grep -q 'scripts/rust-tool.sh merge-actions-lock' "$repo/build/just/repo-init.ju
 # every .in below is in it by construction.)
 grep -qF 'mapfile -t OVERLAY_FILES < <(' "$repo/build/just/repo-init.just" \
     || fail "build/just/repo-init.just no longer records the overlay's own file list"
-grep -qF 'for _of in "${OVERLAY_FILES[@]}"' "$repo/build/just/repo-init.just" \
+grep -qF "for _of in \"\${OVERLAY_FILES[@]}\"" "$repo/build/just/repo-init.just" \
     || fail "build/just/repo-init.just no longer iterates the overlay's own file list when resolving .in names"
-grep -qF '*.in) [ -f "$_of" ]' "$repo/build/just/repo-init.just" \
+grep -qF "*.in) [ -f \"\$_of\" ]" "$repo/build/just/repo-init.just" \
     || fail "build/just/repo-init.just no longer renames *.in inside the overlay's file list"
 
 shopt -s nullglob

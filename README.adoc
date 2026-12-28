@@ -2,7 +2,7 @@
 :toc:
 // SPDX-License-Identifier: CC-BY-SA-4.0
 
-image:https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/catachresis-colloquium/cytoville/governance-badges/badges/k9.json[K9 conformance,link="https://github.com/catachresis-colloquium/cytoville/actions/workflows/dogfood-gate.yml"]
+image:https://img.shields.io/endpoint?url=https://catachresis-colloquium.github.io/cytoville/badges/k9.json[K9 conformance,link="https://github.com/catachresis-colloquium/cytoville/actions/workflows/dogfood-gate.yml"]
 
 A turn-based protist life simulation and time-management strategy set on a city map.
 Develop one cell through its lifetime: travel, feed, work, study gene expression,
@@ -129,6 +129,41 @@ Install the declared tools with `mise trust` and `mise install`, initialise the
 submodule, run `just doctor`, `just build` and `just test`.
 The ABI is generated from Idris2; never hand-edit its generated constants.
 Preserve the single Rust authority and the biological ontology.
+
+== Governance badges
+
+The *K9 conformance* badge in the row at the top becomes live after
+`just repo-init` replaces the owner and repository placeholders in its URL,
+GitHub Pages is enabled with source "GitHub Actions", and an eligible push to
+`main` publishes it. `.github/workflows/dogfood-gate.yml` stages it and
+`.github/workflows/pages.yml` deploys it with the repository's GitHub Pages
+site; it is read back through the shields endpoint.
+
+[cols="1,3",options="header"]
+|===
+| Badge | What it means
+
+| green `success`
+| The K9 lane ran for that commit on `main` and passed.
+
+| red `failure`
+| The K9 lane ran for that commit on `main` and failed.
+
+| grey `skipped`, `cancelled`, `unavailable`, `unknown`
+| That commit produced *no trustworthy* K9 result. Grey is not "pending" and
+  not a stale green: a skipped, cancelled or unavailable lane replaces an
+  earlier green badge with grey.
+|===
+
+* The badge is *generated output*, served from the Pages site. It is not written
+  to a branch because the estate's branch ruleset requires a pull request for
+  every branch write; a Pages deployment is not one.
+* Nothing in the badge pipeline can turn a failing validation green: only a
+  lane that ran and passed, with its artifact present, renders brightgreen.
+
+The full operational contract - the exact state table, how API errors are
+classified, how concurrent publications are serialised, and how to repair a bad
+file - is in link:.github/workflows/README.adoc[`.github/workflows/README.adoc`].
 
 == Standards and provenance
 

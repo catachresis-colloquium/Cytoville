@@ -19,7 +19,7 @@
   :canonical-name "cytoville"
   :beholding-chora #u8"chora:estate/github.com/catachresis-colloquium"
   :repo-uuid #u8"gv-clade-index:github.com/catachresis-colloquium/cytoville"
-  ; The canon pin: which release of hyperpolymath/standards canon.lock this
+  ; The canon pin: which release of metadatastician/standards canon.lock this
   ; repo implements. It is the ONLY canon pin in this deed (deed_canon
   ; refuses zero or two); the (rsr-profile) clause below declares
   ; capabilities and carries no pin. It moved here so the pin could follow a
@@ -29,6 +29,10 @@
   ; build/just/repo-init.just (writes the child's (provenance) clause at mint). Every hash MUST
   ; equal canon.lock [canon.artifacts]; canon.lock [canon.lockstep].order is
   ; spine-adopts-then-canon-releases, so this clause moves FIRST.
+  ; Two-phase: to adopt a canon AHEAD of its release, pin the open canon
+  ; PR's canon.lock and name it with :proposed-by "metadatastician/standards#N".
+  ; scripts/canon-pin-check.sh then checks the pin against that PR's head
+  ; while it is open; once it merges the field is spent and can be dropped.
   (canon
     :version "2.2.0"
     :criteria-sha256 "6a5aa8857bd0d0d58ef48827938ca17c251b6b854dacf59d306388d61694d82a"
@@ -45,16 +49,25 @@
   ; 1-formats/deed/mappings/clade-to-repo-deed.adoc and
   ; meta-ecosystem-to-repo-deed.adoc.
   ;
-  ; THE UUID IS DERIVED, NOT ALLOCATED, NOT INVENTED. It is not stored: it is
-  ;     uuid5(namespace = URL, name = the header :repo-uuid string)
-  ; and anyone can recompute it (gv-clade-index:
-  ; docs/SPEC-clade-verisim-portal.adoc §Identity Model):
-  ;     uuidgen --sha1 --namespace @url --name "github.com/catachresis-colloquium/cytoville"
-  ; The owner is part of the name, so part of the identity: record the owner
-  ; that is true today, and re-derive if the repo ever moves.
+  ; THE ID IS MINTED ONCE, NOT INVENTED. The header :repo-uuid is this repo's
+  ; chora id: the ADR-008 profile C UUIDv8 of its birth path in the domain
+  ; chora-registry (standards A1 rules U1 to U4, V8 and V9, A7 J11):
+  ;     bash scripts/uuid-v8.sh chora-registry "github.com/catachresis-colloquium/cytoville"
+  ; repo-init wrote it at mint. It is carried opaquely and never re-derived:
+  ; a transfer or rename does not change it. Do not edit it.
   ;
-  ; CHOOSE A CLADE. A CLOSED TAXONOMY OF 12 CATEGORIES, NOT AN ABBREVIATION
-  ; SCHEME: the two letters abbreviate the clade's name, never your repo's.
+  ; THE ID IS THE CHORA, NOT THE CLADE (standards A1, ruling W10). The deed
+  ; header's :repo-uuid is the repo's id. A clade placement is an OPTIONAL
+  ; identity fact (where the repo sits), never the id and never an edict;
+  ; chora-registry is authoritative for it. No check requires one, and no name
+  ; prefix is required. When you do
+  ; choose one, add a clause beside (identity), for example
+  ;   (clade :primary gm :primary-name "Games & Interactive" :secondary ()
+  ;     :assigned "YYYY-MM-DD" :rationale "why")
+  ; and `just validate-rsr` then checks that the code is one of the 12 and
+  ; agrees with its name. The 12, read off the RIGHT-HAND column, never off
+  ; the repository name (two real mis-choices read `pt` and `gv` as letters of
+  ; the slug):
   ;   fv  Formal Verification & Proofs   provable correctness, dependent types, theorem proving
   ;   nl  Nextgen Languages              compilers, runtimes, language tooling
   ;   rm  Repo Management & Tooling      scaffolding, graph analysis, bots, templates
@@ -67,19 +80,12 @@
   ;   ax  AI & Neurosymbolic             ML, neural proof synthesis, AI governance
   ;   gm  Games & Interactive            game engines, interactive experiences
   ;   sc  Security                       scanning, vulnerability management, access control
-  ; paint-type once chose `pt` reading it as "PainT-type" (an image editor is
-  ; `ap`); gossamer chose `gv` reading it as "Graphical/Visual" (`gv` is
-  ; GoVernance). Both codes were valid, so every check passed.
-  ; HOW TO CHOOSE: the primary clade reflects the project's core value
-  ; proposition, not its implementation. A game written in Idris2 is `gm`.
-  ; Set BOTH :primary and :primary-name, and make them agree; then set
-  ; :prefixed-name to "<primary>-cytoville". `just validate-rsr` fails while
-  ; :primary is UNASSIGNED. That is deliberate: an unchosen clade must never
-  ; look like a chosen one.
+  ; The primary clade reflects the project's core value proposition, not its
+  ; implementation: a game written in Idris2 is `gm`.
   ;
-  ; REGISTRATION IS NOT DERIVATION. Registering means an entry in
-  ; gv-clade-index verisim/seed/repos.a2ml. It is outward-facing and it is the
-  ; OWNER's act; an agent must not do it.
+  ; REGISTRATION IS NOT DERIVATION. Registering means an entry in the
+  ; chora-registry seed. It is outward-facing
+  ; and it is the OWNER's act; an agent must not do it.
   (identity
     :primary-forge github
     :owner "catachresis-colloquium"
@@ -132,6 +138,25 @@
     :coordination standards
     (related :name "rsr-template-repo" :relationship minted-from :notes "the template this repo was minted from by just repo-init"))
   ; <<< repo-identity
+  ; Documents that other documents link to by identifier, not by path.
+  ; Template-level convention awaiting canonisation in metadatastician/standards
+  ; (the grammar admits any clause, so it parses today). A page that can move or
+  ; disappear (a file the mint tells you to delete, one a repo renames) is
+  ; cited by :id and :role; the id is stable, the :path is current. Readers who
+  ; find a page gone look here for where it went. Ids are ADR-008 profile C, in the
+  ; domain repo-document (registered in metadatastician/standards#1500), written
+  ; as #u8"repo-document:github.com/<owner>/<repo>#<role>". The name holds the
+  ; repo slug on purpose: the mint's self-name pass rewrites it, so a minted repo
+  ; gets its own id for the same role. Derive one with standards scripts/uuid-v8.js c.
+  ; scripts/check-internal-links.sh checks that every :path exists unless the
+  ; entry is :removed-at-mint #t, and that no tracked page links to a missing file.
+  (documents
+    (document
+      :id #u8"repo-document:github.com/catachresis-colloquium/cytoville#placeholders"
+      :role placeholders
+      :path ".machine_readable/ai/PLACEHOLDERS.adoc"
+      :removed-at-mint #t
+      :note "The placeholder-token vocabulary that just repo-init substitutes. Present in the template; repo-init tells you to delete it after the mint, so a minted repo has no such file."))
   ; Meta: mapping meta-ecosystem-to-repo-deed. A minted repo keeps this
   ; clause (self-name pass applied) and edits it as its own.
   (meta
@@ -389,7 +414,7 @@
       :scan-enabled #t
       ; quick | standard | deep
       :scan-depth "standard"
-      :report-format "logtalk")
+      :report-format "json")
     (symbolic-rules
       ; Custom symbolic rules for this project
       ; (rule :name "no-unsafe-ffi" :pattern "believe_me|unsafeCoerce" :severity "critical")
@@ -446,7 +471,7 @@
       :enforcement-workflow ".github/workflows/estate-rules.yml"))
   ; eNSAID environment configuration — per-repo configuration for PanLL and
   ; eNSAID-compatible tools.
-  ; Spec: https://github.com/hyperpolymath/standards/tree/main/1-formats/sub-specs/ensaid-config
+  ; Spec: https://github.com/metadatastician/standards/tree/main/1-formats/sub-specs/ensaid-config
   (ensaid
     :version "1.0.0"
     :tool "panll"
@@ -502,12 +527,12 @@
     ; Declares how agents should approach work in this repository.
     ; Read at session start by any AI agent (Claude, Gemini, Copilot, etc.)
     ;
-    ; Reference: ADR-002 (methodology layer) in hyperpolymath/standards
+    ; Reference: ADR-012 (methodology layer, formerly ADR-002) in metadatastician/standards
     (methodology
       (metadata
         :version "1.0.0"
         :last-updated "2026-11-06"
-        :spec "https://github.com/hyperpolymath/standards/blob/main/1-formats/a2ml/agentic/docs/ADR-002-methodology-layer.adoc")
+        :spec "https://github.com/metadatastician/standards/blob/main/docs/decisions/ADR-012-methodology-layer.adoc")
       ; ============================================================================
       ; MODE SELECTION
       ; ============================================================================
@@ -604,7 +629,7 @@
     ; Updated at the end of each AI agent session.
     ; Persists what was visited, what was skipped, and what has MUSTs.
     ;
-    ; Reference: ADR-002 (methodology layer) in hyperpolymath/standards
+    ; Reference: ADR-012 (methodology layer, formerly ADR-002) in metadatastician/standards
     (coverage
       (metadata
         :version "1.0.0"
@@ -627,7 +652,7 @@
     ; Things found but not fixed. Carried between sessions.
     ; Becomes the next session's Phase 0 input.
     ;
-    ; Reference: ADR-002 (methodology layer) in hyperpolymath/standards
+    ; Reference: ADR-012 (methodology layer, formerly ADR-002) in metadatastician/standards
     (debt
       (metadata
         :version "1.0.0"
@@ -745,7 +770,7 @@
     ; zig-unified-api-adapter for snap-on/snap-off service discovery. Edit it to
     ; match your project's actual APIs; `just groove-setup` writes :port and the
     ; :enabled flags through scripts/deed-clause.sh.
-    ; See: https://github.com/hyperpolymath/standards/tree/main/groove-protocol
+    ; See: https://github.com/metadatastician/standards/tree/main/groove-protocol
     (groove
       :version "1.0"
       ; Service identity — replace cytoville with your project name
@@ -753,7 +778,7 @@
       :service-version "0.1.0"
       ; Primary port — MUST be unique across the ecosystem. Check PORT-REGISTRY.md
       ; in the standards repo before assigning:
-      ; https://github.com/hyperpolymath/standards/blob/main/PORT-REGISTRY.md
+      ; https://github.com/metadatastician/standards/blob/main/PORT-REGISTRY.md
       ; 0 = not assigned yet — run `just groove-setup` to assign
       :port 0
       ; Health endpoint — used by Groove discovery
@@ -1091,6 +1116,33 @@
       :endpoints ("secret:BOJ_SERVER_URL" "var:BOJ_SERVER_URL")
       :enforcement none
       :reason "Notifies the BoJ server of a push. The URL is the secret when set, else the variable that also gates the job."))
+  ; ci-gate — the checks the estate CI gate requires of this repository: for
+  ; each, the check-run DISPLAY NAME (:job, not a job id) and the workflow file
+  ; that produces it. The same list lives in the suite profile
+  ; profiles/ci-gate/<owner>/<repo>.json of hyperpolymath/proven-cicd-and-workflows,
+  ; read at the commit pinned in .github/workflows/ci-gate.yml; scripts/ci-gate-drift.sh
+  ; (just ci-gate-drift) fails when the two differ. Spec: standards
+  ; 1-formats/deed/spec/CI-GATE-CLAUSE-SPEC.adoc. The mint copies this clause as it
+  ; stands and writes the matching profile to build/ci-gate-profile/ for the owner
+  ; to submit to the suite (.github/workflows/README.adoc). Change a check here and in the
+  ; suite profile in step: the suite profile comes first, then the pin bump.
+  ; The drift check's own job (ci-gate-drift.yml) is NOT listed: listing it needs
+  ; a suite profile change first (.github/workflows/README.adoc, "Mint emission and drift").
+  (ci-gate
+    (check :job "🔴 GATE: Empty-linter (invisible characters)" :workflow ".github/workflows/dogfood-gate.yml")
+    (check :job "🔴 GATE: Empty-linter (invisible characters)" :workflow ".github/workflows/empty-linter.yml")
+    (check :job "estate-rules" :workflow ".github/workflows/estate-rules.yml")
+    (check :job "Estate Governance Policy" :workflow ".github/workflows/governance.yml")
+    (check :job "actions.lock is in sync with the workflow YAML" :workflow ".github/workflows/lock-sync-gate.yml")
+    (check :job "Central Estate CI/CD Audit" :workflow ".github/workflows/main-estate-audit.yml")
+    (check :job "openssf-compliance" :workflow ".github/workflows/ossf-best-practices.yml")
+    (check :job "Proven 3-outcome test & bench suite" :workflow ".github/workflows/proven-tests.yml")
+    (check :job "mint-gates" :workflow ".github/workflows/quality.yml")
+    (check :job "Rust standalone tools and workspace gate" :workflow ".github/workflows/rust-ci.yml")
+    (check :job "scan / gitleaks" :workflow ".github/workflows/secret-scanner.yml")
+    (check :job "scan / rust-secrets" :workflow ".github/workflows/secret-scanner.yml")
+    (check :job "scan / shell-secrets" :workflow ".github/workflows/secret-scanner.yml")
+    (check :job "Squabble CI chains & required-context gate" :workflow ".github/workflows/squabble.yml"))
   ; variant — provenance contract (ADR-0002 shape; ADR-0003 use).
   ; Records what this repo was minted from, for re-templating tooling and
   ; the drift gate. For a minted repo the gate replays the mint from
@@ -1101,19 +1153,146 @@
   (variant
     :project "cytoville"
     :schema-version "0.1.0"
-    :last-updated "2026-11-06"
+    :last-updated "2026-12-28"
     :parent "hyperpolymath/rsr-template-repo"
-    ; template tip at mint
-    :parent-pin "acdc0ebd1d69f3f70995f4eec078e342078dd885"
+    ; template tip this repo replays to: the 2026-11-06 mint pinned
+    ; acdc0ebd1d69; the replay-merge of 2026-12-28 moved it here
+    :parent-pin "0b45f4cf790b884ab56cfbef85e93005ebda55b5"
     :role "minted-repo"
     :stack "unspecified"
     :direction "generated-from-core"
+    ; Why each (paths :diverged-pending-upstream) entry is there: real fixes
+    ; Cytoville carries ahead of hyperpolymath/rsr-template-repo, each to go
+    ; upstream (replay-merge of 2026-12-28). Kept here, not in the list,
+    ; because --write-paths rewrites the list without its comments.
+    ;   .github/workflows/codeql.yml    a merge-queue ref is temporary: analyse
+    ;     it but upload no SARIF (upload: never on merge_group).
+    ;   .github/workflows/estate-rules.yml    runs test_needs_minted_test.sh only
+    ;     in the template (archetypes/ present): it asserts the pre-mint title
+    ;     and fails in every minted child, a fresh replay included.
+    ;   .github/workflows/hypatia-scan.yml    same as codeql.yml: no SARIF
+    ;     upload for a merge-queue ref (owner PR #17).
+    ;   .github/workflows/secret-scanner.yml    merge_group narrowed to
+    ;     types [checks_requested] (the template leaves it untyped), so the
+    ;     scan / gitleaks, rust-secrets and shell-secrets contexts report on
+    ;     merge-queue commits; the three scanners stay inline jobs whose names
+    ;     are the contexts.
+    ;   scripts/validate-template.sh    typechecks a root abi.ipkg (the
+    ;     layout canon 2.1.5 asks for, which Cytoville adopted) before
+    ;     src/interface/abi.ipkg.
     (normalise :rules "action-pins self-name")
-    ; Files a minted repo owns from birth are (paths :diverged …).
+    ; Files a minted repo owns from birth are (paths :diverged …). New
+    ; entries are derived by scripts/check-mint-drift.sh --emit-paths from a
+    ; replay of the mint; :diverged-pending-upstream is a judgement, not derived.
     (paths
-      :added ()
-      :removed ("archetypes/" "build/docs-seed/" "build/templates/" "rsr-template-repo_chora.deed")
-      :diverged ("cytoville_chora.deed" "docs/status/ROADMAP.adoc" "CLAUDE.md" "docs/architecture/REPOSITORY-MAP.adoc")))
+      :added (".github/rulesets/required-checks.json"
+        ".github/workflows/ci.yml"
+        ".github/workflows/creusot-budget.yml"
+        ".github/workflows/e2e.yml"
+        ".github/workflows/mint-drift.yml"
+        ".gitmodules"
+        "Cargo.lock"
+        "Cargo.toml"
+        "LICENSE.adoc"
+        "LICENSES/AGPL-3.0-or-later.txt"
+        "LICENSES/Bitstream-Vera.txt"
+        "abi.ipkg"
+        "assets/"
+        "ci/required-workflows.txt"
+        "contracts/"
+        "coordination.k9"
+        "crates/"
+        "docs/architecture/FUTURE-COMPUTING.adoc"
+        "docs/architecture/IDAPTIK-REUSE.adoc"
+        "docs/architecture/LOCAL-TLS.adoc"
+        "docs/architecture/MULTIPLAYER.adoc"
+        "docs/architecture/NATIVE-HOST.adoc"
+        "docs/architecture/UMS.adoc"
+        "docs/screenshots/"
+        "docs/status/SETTINGS-AND-ACCELERATION.adoc"
+        "docs/verification/"
+        "external/"
+        "profiles/"
+        "scripts/check-ci-gate.sh"
+        "scripts/check-coverage.mjs"
+        "scripts/collect-coverage.sh"
+        "scripts/cytoville-check.sh"
+        "scripts/cytoville-e2e.sh"
+        "scripts/cytoville-graphical-acceptance.sh"
+        "scripts/cytoville-profile.sh"
+        "scripts/install-ci-native-windows.ps1"
+        "scripts/install-ci-native.sh"
+        "scripts/install-mise-pinned.sh"
+        "server/"
+        "src/interface/Abi/Generate.idr"
+        "src/interface/ffi/test/api_test.c"
+        "src/interface/generated/cytoville.h"
+        "src/interface/generated/layout.h"
+        "src/interface/generated/layout.rs"
+        "src/interface/generated/layout.zig"
+        "src/interface/generated/offsets.rs"
+        "src/interface/generated/offsets.zig"
+        "tests/workflows/ci_gate_test.sh"
+        "tests/workflows/ci_native_download_test.sh"
+        "tests/workflows/coverage_collection_test.sh"
+        "tests/workflows/coverage_gate_test.mjs"
+        "verification/fixtures/"
+        "why3find.json")
+      :removed (".machine_readable/ai/PLACEHOLDERS.adoc"
+        "archetypes/"
+        "build/docs-seed/"
+        "build/templates/"
+        "docs/architecture.adoc"
+        "rsr-template-repo_chora.deed"
+        "src/interface/Abi/Foreign.idr"
+        "src/interface/abi.ipkg"
+        "src/interface/ffi/test/integration_test.zig")
+      :diverged (".github/rulesets/README.adoc"
+        ".github/workflows/README.adoc"
+        ".github/workflows/actions.lock"
+        ".github/workflows/main-estate-audit.yml"
+        ".github/workflows/ossf-best-practices.yml"
+        ".github/workflows/proven-tests.yml"
+        ".github/workflows/rust-ci.yml"
+        ".github/workflows/workflow-linter.yml"
+        ".gitignore"
+        ".machine_readable/coaptation/receipts/latest.toml"
+        ".machine_readable/compliance/reuse/dep5"
+        ".machine_readable/required-contexts-allow.txt"
+        ".machine_readable/root-allow.txt"
+        "CITATION.cff"
+        "CLAUDE.md"
+        "EXPLAINME.adoc"
+        "Justfile"
+        "LICENSE"
+        "README.adoc"
+        "build/guix.scm"
+        "cytoville_chora.deed"
+        "docs/AFFIRMATION.adoc"
+        "docs/ARCHITECTURE.adoc"
+        "docs/architecture/REPOSITORY-MAP.adoc"
+        "docs/contributing.adoc"
+        "docs/onboarding/llm-warmup-dev.adoc"
+        "docs/status/PROOF-NEEDS.adoc"
+        "docs/status/PROOF-STATUS.adoc"
+        "docs/status/READINESS.adoc"
+        "docs/status/ROADMAP.adoc"
+        "docs/status/TEST-NEEDS.adoc"
+        "docs/usage.adoc"
+        "mise.lock"
+        "mise.toml"
+        "scripts/run-proven-suite.sh"
+        "src/interface/Abi/Types.idr"
+        "src/interface/ffi/build.zig"
+        "src/interface/ffi/src/main.zig"
+        "tests/ffi_strings_test.sh"
+        "tests/proven_suite_test.sh"
+        "tests/workflows/governance_policy_test.sh")
+      :diverged-pending-upstream (".github/workflows/codeql.yml"
+        ".github/workflows/estate-rules.yml"
+        ".github/workflows/hypatia-scan.yml"
+        ".github/workflows/secret-scanner.yml"
+        "scripts/validate-template.sh")))
   ; provenance — what this repo was minted FROM. Written once, at mint,
   ; by build/just/repo-init.just. Tools that want "what is this repo" read
   ; the rest of the deed; tools that want "where did it come from" read this.
@@ -1121,8 +1300,8 @@
     :minted-at "2026-11-06"
     :template-repo "hyperpolymath/rsr-template-repo"
     :template-branch "main"
-    :template-commit "acdc0ebd1d69f3f70995f4eec078e342078dd885"
-    :template-tree "fc5f168d95c8cc54c57a7949e5fb0fe70879ac16"
+    :template-commit "0b45f4cf790b884ab56cfbef85e93005ebda55b5"
+    :template-tree "0b70afe51b71c1e5b6c5d74a9e2eb2ab8b7bc69a"
     ; Contract: branches this repo is EXPECTED to carry beyond the default.
     ; Empty means default-only. A mint must never inherit template work
     ; branches (coderabbit/, chore/, bot-task or stale branches) — that is
@@ -1130,9 +1309,9 @@
     ; with no common ancestor (#203). Enforced by
     ; scripts/check-template-conformance.sh.
     :extra-branches ()
-    :canon-version "2.1.4"
+    :canon-version "2.2.0"
     :criteria-sha256 "6a5aa8857bd0d0d58ef48827938ca17c251b6b854dacf59d306388d61694d82a"
-    :gates-sha256 "2f31f46d4753432e0aa8c9c28f339e18e062c98dc6e6ef4ecbb76993cf37638b"
+    :gates-sha256 "96caff54084c3b2de640f39946a2544970f2e45c437659df071d44752129daf8"
     :archetype ""
     ; Which minting path actually ran (#201/#203 needed this signal).
     :minted-by "repo-init"
@@ -1142,8 +1321,10 @@
     (substitutions :rendered 34 :unassigned ()))
   ; mint-answers — what just repo-init was answered on 2026-11-06.
   ; Read by scripts/check-mint-drift.sh to replay the mint. Every value
-  ; here already appears in this repo's rendered files.
+  ; here already appears in this repo's rendered files, but :schema-version,
+  ; which says how to read the rest (readers refuse one they do not know).
   (mint-answers
+    :schema-version "1"
     :project-name "Cytoville"
     :repo "cytoville"
     :owner "catachresis-colloquium"
