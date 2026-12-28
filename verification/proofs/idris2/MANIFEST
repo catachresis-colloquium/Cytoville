@@ -18,4 +18,4 @@ verification/proofs/idris2|ABI/Compliance.idr|gated| promoted 2026-11-17 (idris2
 # inherits these entries; restate the obligations in PROOF-STATUS.adoc.
 src/interface|Abi/Types.idr|gated| Result code table: fromCodeResultCode (round trip), resultCodeInjective; non-null Handle
 src/interface|Abi/Layout.idr|gated| example struct only; no struct crosses this seam by value (Handle is opaque)
-src/interface|Abi/Foreign.idr|gated| Aspect 3 compares each %foreign name with the export fn text of main.zig (source text, not a built library)
+src/interface|Abi/Generate.idr|gated| Cytoville ABI generator (cytoville-abi-gen, writes src/interface/generated/); Abi/Foreign.idr is removed in this repo (deed (variant (paths :removed)))
