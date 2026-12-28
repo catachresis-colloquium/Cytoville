@@ -453,20 +453,30 @@ console.log("PASS: merge queue keeps security analysis and gates without unsuppo
 assert.equal(rust.jobs.acceptance.uses, "./.github/workflows/e2e.yml");
 assert.equal(rust.jobs.acceptance.needs, undefined, "Linux acceptance must run independently of Windows");
 const gate = rust.jobs["rust-ci"];
-assert.deepEqual(gate.needs, ["windows-native", "acceptance"]);
+assert.equal(rust.jobs.lint.needs, undefined, "lint must run alongside, not after, the native jobs");
+const lintRun = rust.jobs.lint.steps.map((s) => s.run ?? "").join("\n");
+assert.match(lintRun, /^\s*cargo fmt --all -- --check$/m);
+assert.match(lintRun, /^\s*cargo clippy --workspace --locked --all-targets -- -D warnings$/m);
+assert.ok(requiredEventMinutes(rust.jobs.lint["timeout-minutes"]) <= requiredEventMinutes(e2e.jobs.acceptance["timeout-minutes"]),
+  "parallel lint must not outlast acceptance, which the collector budget assumes");
+assert.deepEqual(gate.needs, ["windows-native", "lint", "acceptance"]);
 assert.equal(gate.if, "${{ always() }}");
 assert.equal(gate.steps.length, 1);
 assert.deepEqual(gate.steps[0].env, {
   WINDOWS_RESULT: "${{ needs.windows-native.result }}",
+  LINT_RESULT: "${{ needs.lint.result }}",
   ACCEPTANCE_RESULT: "${{ needs.acceptance.result }}",
 });
-for (const windows of ["success", "failure", "cancelled", "skipped"]) {
-  for (const acceptance of ["success", "failure", "cancelled", "skipped"]) {
-    const result = spawnSync("bash", ["-c", gate.steps[0].run], {
-      env: { ...process.env, WINDOWS_RESULT: windows, ACCEPTANCE_RESULT: acceptance },
-    });
-    assert.equal(result.error, undefined);
-    assert.equal(result.status === 0, windows === "success" && acceptance === "success");
+const outcomes = ["success", "failure", "cancelled", "skipped"];
+for (const windows of outcomes) {
+  for (const lint of outcomes) {
+    for (const acceptance of outcomes) {
+      const result = spawnSync("bash", ["-c", gate.steps[0].run], {
+        env: { ...process.env, WINDOWS_RESULT: windows, LINT_RESULT: lint, ACCEPTANCE_RESULT: acceptance },
+      });
+      assert.equal(result.error, undefined);
+      assert.equal(result.status === 0, windows === "success" && lint === "success" && acceptance === "success");
+    }
   }
 }
 assert.ok(Object.hasOwn(e2e.on, "workflow_call"));

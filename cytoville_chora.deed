@@ -1184,6 +1184,10 @@
     ;   scripts/validate-template.sh    typechecks a root abi.ipkg (the
     ;     layout canon 2.1.5 asks for, which Cytoville adopted) before
     ;     src/interface/abi.ipkg.
+    ;   tests/workflows/workflow_gap_fixes_test.sh    section 4 checks the
+    ;     fmt and clippy rule, not the template's exact spelling: Cytoville
+    ;     needs clippy --workspace (default-members omit cytoville-bevy);
+    ;     upstream as hyperpolymath/rsr-template-repo#602.
     (normalise :rules "action-pins self-name")
     ; Files a minted repo owns from birth are (paths :diverged …). New
     ; entries are derived by scripts/check-mint-drift.sh --emit-paths from a
@@ -1299,7 +1303,8 @@
         ".github/workflows/secret-scanner.yml"
         "scripts/check-identity-matches-repo.sh"
         "scripts/validate-template.sh"
-        "tests/workflows/check_identity_matches_repo_test.sh")))
+        "tests/workflows/check_identity_matches_repo_test.sh"
+        "tests/workflows/workflow_gap_fixes_test.sh")))
   ; provenance — what this repo was minted FROM. Written once, at mint,
   ; by build/just/repo-init.just. Tools that want "what is this repo" read
   ; the rest of the deed; tools that want "where did it come from" read this.
