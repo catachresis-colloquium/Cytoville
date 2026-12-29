@@ -1180,7 +1180,9 @@
     ;   scripts/check-identity-matches-repo.sh and its test    GitHub names
     ;     are case-insensitive: a case-only difference between the forge and
     ;     the deed is not a finding (the repo is now Cytoville on GitHub);
-    ;     upstream as hyperpolymath/rsr-template-repo#599.
+    ;     upstream as hyperpolymath/rsr-template-repo#599, merged as
+    ;     73553f8 (2026-12-29), text identical here; drop this entry when
+    ;     the template pin moves past 73553f8.
     ;   scripts/validate-template.sh    typechecks a root abi.ipkg (the
     ;     layout canon 2.1.5 asks for, which Cytoville adopted) before
     ;     src/interface/abi.ipkg.
