@@ -57,42 +57,42 @@ expect_fail() {
     fi
 }
 
-spdx() { bash "$REPO_DIR/scripts/check-spdx-headers.sh" --quiet "$@"; }
-pins() { bash "$REPO_DIR/scripts/check-container-pins.sh" --quiet "$@"; }
+SPDX=(bash "$REPO_DIR/scripts/check-spdx-headers.sh" --quiet)
+PINS=(bash "$REPO_DIR/scripts/check-container-pins.sh" --quiet)
 mise() { bash "$REPO_DIR/scripts/check-mise-language.sh" --quiet "$@"; }
 
 echo "── SPDX (language-derived) ────────────────────────────────"
 
 # Positive: the template itself.
-expect_pass "SPDX passes on the template tree" spdx --root "$REPO_DIR"
+expect_pass "SPDX passes on the template tree" "${SPDX[@]}" --root "$REPO_DIR"
 
 # Negative 1: a Julia package whose only source has no header.
 J="$WORK/jl-nohdr"; mkdir -p "$J/src"
 printf 'name = "Demo"\n' > "$J/Project.toml"
 printf 'module Demo\nend\n' > "$J/src/Demo.jl"
-expect_fail "SPDX fails on a Julia file with no header" spdx --root "$J"
+expect_fail "SPDX fails on a Julia file with no header" "${SPDX[@]}" --root "$J"
 
 # Negative 2: the language is declared but no source of it exists — the exact
 # shape the old fixed glob produced in a Julia repo (nothing scanned, PASS).
 E="$WORK/jl-empty"; mkdir -p "$E"
 printf 'name = "Demo"\n' > "$E/Project.toml"
-expect_fail "SPDX fails when a declared language has no files" spdx --root "$E"
+expect_fail "SPDX fails when a declared language has no files" "${SPDX[@]}" --root "$E"
 
 # Negative 3: nothing to scan at all — a gate that examined nothing is not a pass.
 Z="$WORK/empty"; mkdir -p "$Z"
-expect_fail "SPDX fails when it matches zero files" spdx --root "$Z" --langs docs
+expect_fail "SPDX fails when it matches zero files" "${SPDX[@]}" --root "$Z" --langs docs
 
 # Negative 4: a banned language present (Python), header or not.
 P="$WORK/py"; mkdir -p "$P"
 printf '# SPDX-License-Identifier: MPL-2.0\nprint(1)\n' > "$P/tool.py"
-expect_fail "SPDX fails on banned-language source (.py)" spdx --root "$P" --langs docs
+expect_fail "SPDX fails on banned-language source (.py)" "${SPDX[@]}" --root "$P" --langs docs
 
 # Positive 2: header present → pass, and every declared extension is scanned.
 OK="$WORK/jl-ok"; mkdir -p "$OK/src" "$OK/test"
 printf 'name = "Demo"\n' > "$OK/Project.toml"
 printf '# SPDX-License-Identifier: MPL-2.0\nmodule Demo\nend\n' > "$OK/src/Demo.jl"
 printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: MPL-2.0\ntrue\n' > "$OK/run.sh"
-expect_pass "SPDX passes on a well-formed Julia fixture" spdx --root "$OK"
+expect_pass "SPDX passes on a well-formed Julia fixture" "${SPDX[@]}" --root "$OK"
 
 # Negative 5: a tracked file that no longer exists must not be counted as a
 # finding. `just repo-init` prunes paths and gates the tree BEFORE committing, so
@@ -104,7 +104,7 @@ printf 'module Gone\nend\n' > "$D/src/gone.jl"
 ( cd "$D" && git init -q && git add -A \
     && git -c user.name=t -c user.email=t@example.org -c commit.gpgsign=false commit -qm x ) >/dev/null 2>&1
 rm -f "$D/src/gone.jl"
-expect_pass "SPDX ignores a tracked file that has been deleted" spdx --root "$D"
+expect_pass "SPDX ignores a tracked file that has been deleted" "${SPDX[@]}" --root "$D"
 
 # A language whose mapping lists ALTERNATIVE extensions is present when any one
 # of them is: an Elixir tree with .ex and no .exs was failed for a language it is
@@ -112,7 +112,7 @@ expect_pass "SPDX ignores a tracked file that has been deleted" spdx --root "$D"
 E="$WORK/elixir"; mkdir -p "$E/lib"
 printf '# SPDX-License-Identifier: MPL-2.0\ndefmodule A do\nend\n' > "$E/lib/a.ex"
 expect_pass "SPDX accepts any alternative extension of a declared language" \
-    spdx --root "$E" --langs elixir --exts ex
+    "${SPDX[@]}" --root "$E" --langs elixir --exts ex
 
 echo ""
 echo "── Container image pins ───────────────────────────────────"
@@ -121,7 +121,7 @@ D64="$(printf 'a%.0s' $(seq 1 64))"
 
 C="$WORK/container"; mkdir -p "$C"
 printf 'FROM cgr.dev/chainguard/wolfi-base:latest\n' > "$C/Containerfile"
-expect_fail "pin gate fails on a floating :latest" pins --root "$C"
+expect_fail "pin gate fails on a floating :latest" "${PINS[@]}" --root "$C"
 
 # …and it must find it from a FOREIGN cwd too. `git -C DIR ls-files` emits paths
 # relative to DIR, so a fixture that is a git repository only worked while the
@@ -131,30 +131,30 @@ G="$WORK/container-git"; mkdir -p "$G"
 printf 'FROM cgr.dev/chainguard/wolfi-base:latest\n' > "$G/Containerfile"
 ( cd "$G" && git init -q && git add -A \
     && git -c user.name=t -c user.email=t@example.org -c commit.gpgsign=false commit -qm x ) >/dev/null 2>&1
-expect_fail "pin gate fails on a floating :latest in a git tree, from a foreign cwd" pins --root "$G"
+expect_fail "pin gate fails on a floating :latest in a git tree, from a foreign cwd" "${PINS[@]}" --root "$G"
 
 printf 'FROM cgr.dev/chainguard/wolfi-base:2026.10.30\n' > "$C/Containerfile"
-expect_fail "pin gate fails on a tag without a digest" pins --root "$C"
+expect_fail "pin gate fails on a tag without a digest" "${PINS[@]}" --root "$C"
 
 printf 'FROM cgr.dev/chainguard/wolfi-base@sha256:%s\n' "$D64" > "$C/Containerfile"
-expect_pass "pin gate passes on a digest-pinned image" pins --root "$C"
+expect_pass "pin gate passes on a digest-pinned image" "${PINS[@]}" --root "$C"
 
-printf 'ARG BASE\nFROM ${BASE}\n' > "$C/Containerfile"
-expect_fail "pin gate fails when the pin lives in a build argument" pins --root "$C"
+printf "ARG BASE\\nFROM \${BASE}\\n" > "$C/Containerfile"
+expect_fail "pin gate fails when the pin lives in a build argument" "${PINS[@]}" --root "$C"
 
 printf 'FROM cgr.dev/chainguard/wolfi-base@sha256:deadbeef\n' > "$C/Containerfile"
-expect_fail "pin gate fails on a truncated digest" pins --root "$C"
+expect_fail "pin gate fails on a truncated digest" "${PINS[@]}" --root "$C"
 
 printf 'FROM cgr.dev/chainguard/wolfi-base@sha256:%s AS build\nFROM scratch\n' "$D64" > "$C/Containerfile"
-expect_pass "pin gate allows a stage name and scratch" pins --root "$C"
+expect_pass "pin gate allows a stage name and scratch" "${PINS[@]}" --root "$C"
 
 printf 'FROM cgr.dev/chainguard/wolfi-base@sha256:%s\n' "$D64" > "$C/Dockerfile"
 printf 'FROM cgr.dev/chainguard/wolfi-base@sha256:%s\n' "$D64" > "$C/Containerfile"
-expect_fail "pin gate fails on a Dockerfile" pins --root "$C"
+expect_fail "pin gate fails on a Dockerfile" "${PINS[@]}" --root "$C"
 rm -f "$C/Dockerfile"
 
 rm -f "$C/Containerfile"
-expect_pass "pin gate passes when no Containerfile ships" pins --root "$C"
+expect_pass "pin gate passes when no Containerfile ships" "${PINS[@]}" --root "$C"
 
 # The pinner: refuses to invent a digest, and rewrites a real one.
 PI="$WORK/pinme"; mkdir -p "$PI"
@@ -163,7 +163,7 @@ expect_fail "pinner refuses without a digest" \
     bash "$REPO_DIR/scripts/pin-container-digests.sh" --root "$PI" Containerfile
 expect_pass "pinner rewrites both FROM lines" \
     bash "$REPO_DIR/scripts/pin-container-digests.sh" --root "$PI" --base "$D64" --runtime "$D64" Containerfile
-expect_pass "pin gate passes after the pinner ran" pins --root "$PI"
+expect_pass "pin gate passes after the pinner ran" "${PINS[@]}" --root "$PI"
 if grep -q ':latest' "$PI/Containerfile"; then
     bad "pinner left a floating tag behind"
 else
@@ -184,11 +184,17 @@ FROM build AS test
 FROM cgr.dev/chainguard/static:latest
 OLD
 bash "$REPO_DIR/scripts/pin-container-digests.sh" --root "$RT" --base "$B64" --runtime "$R64" "$RT/Containerfile" >/dev/null 2>&1
-grep -qx 'FROM scratch' "$RT/Containerfile" && pass "pinner leaves FROM scratch alone" \
-    || bad "pinner rewrote FROM scratch"
-grep -qx 'FROM build AS test' "$RT/Containerfile" && pass "pinner leaves a stage reference alone" \
-    || bad "pinner rewrote a stage reference"
-expect_pass "the pinned round-trip passes the pin gate" pins --root "$RT"
+if grep -qx 'FROM scratch' "$RT/Containerfile" && pass "pinner leaves FROM scratch alone"; then
+    :
+else
+    bad "pinner rewrote FROM scratch"
+fi
+if grep -qx 'FROM build AS test' "$RT/Containerfile" && pass "pinner leaves a stage reference alone"; then
+    :
+else
+    bad "pinner rewrote a stage reference"
+fi
+expect_pass "the pinned round-trip passes the pin gate" "${PINS[@]}" --root "$RT"
 
 echo ""
 echo "── mise.toml matches the declared languages ───────────────"
@@ -213,7 +219,11 @@ rm -f "$M/mise.toml"
 expect_fail "mise gate fails when mise.toml is missing" mise --root "$M" --langs julia --tools "julia just"
 
 # The template's own toolchain must match its own languages.
-expect_pass "mise gate passes on the template tree" mise --root "$REPO_DIR"
+if bash "$REPO_DIR/scripts/is-template-tree.sh" "$REPO_DIR"; then
+    expect_pass "mise gate passes on the template tree" mise --root "$REPO_DIR"
+else
+    echo "  SKIP  mise gate on the template tree (not the template tree)"
+fi
 
 # A backend-qualified tool MUST be a quoted TOML key ("npm:prettier"), so a
 # parser that only read bare keys could never see the banned tool this gate
@@ -236,11 +246,56 @@ printf '[tools]\njust = "latest"\nshellcheck = "latest"\nyq = "latest"\ntrivy = 
 expect_pass "--detect finds markers below the root, as provision-lib does" \
     mise --root "$DD" --detect
 
+# A Julia package whose Project.toml is not at the root (src/julia/Project.toml,
+# depth 3) must be detected by BOTH detectors, with the same answer; one under an
+# excluded tree (node_modules) must not be.
+JD="$WORK/julia-depth"; mkdir -p "$JD/src/julia" "$JD/build/just"
+cp "$REPO_DIR/build/just/provision-lib.sh" "$JD/build/just/"
+printf 'name = "Demo"\n' > "$JD/src/julia/Project.toml"
+printf '[tools]\njust = "latest"\nshellcheck = "latest"\nyq = "latest"\njulia = "latest"\n' > "$JD/mise.toml"
+expect_pass "mise gate (engine) detects julia at src/julia/Project.toml" mise --root "$JD"
+rm -rf "$JD/build"
+printf '[tools]\njust = "latest"\nshellcheck = "latest"\nyq = "latest"\ntrivy = "latest"\njulia = "latest"\n' > "$JD/mise.toml"
+expect_pass "mise gate (--detect mirror) detects julia at src/julia/Project.toml" mise --root "$JD" --detect
+
+# AffineScript (.affine) is detected by BOTH detectors, needs no mise tool (the
+# compiler is a release binary), and its lint is a type-check of tracked files.
+AD="$WORK/affine-detect"; mkdir -p "$AD/src" "$AD/build/just"
+cp "$REPO_DIR/build/just/provision-lib.sh" "$AD/build/just/"
+printf 'fn main() -> Int { 0 }\n' > "$AD/src/main.affine"
+printf '[tools]\njust = "latest"\nshellcheck = "latest"\nyq = "latest"\n' > "$AD/mise.toml"
+if [ "$(cd "$AD" && PROVISION_ROOT="$AD" bash build/just/provision-lib.sh langs 2>/dev/null | tr '\n' ' ' | xargs)" = affinescript ]; then
+    pass "provision-lib detects a .affine file as affinescript"
+else bad "provision-lib detects a .affine file as affinescript"; fi
+expect_pass "mise gate (engine) asks no mise tool for affinescript" mise --root "$AD"
+rm -rf "$AD/build"
+printf '[tools]\njust = "latest"\nshellcheck = "latest"\nyq = "latest"\ntrivy = "latest"\n' > "$AD/mise.toml"
+expect_pass "mise gate (--detect mirror) detects affinescript and asks no mise tool" mise --root "$AD" --detect
+# Same julia mise.toml, but the only Project.toml sits under node_modules: julia is
+# then declared for no detected language, which is the finding to look for.
+JV="$WORK/julia-vendored"; mkdir -p "$JV/node_modules/dep" "$JV/build/just"
+cp "$REPO_DIR/build/just/provision-lib.sh" "$JV/build/just/"
+printf 'name = "Dep"\n' > "$JV/node_modules/dep/Project.toml"
+printf '[tools]\njust = "latest"\nshellcheck = "latest"\nyq = "latest"\ntrivy = "latest"\njulia = "latest"\n' > "$JV/mise.toml"
+out_v="$(mise --root "$JV" 2>&1)"
+if grep -q 'declared for no detected language: julia' <<<"$out_v"; then
+    pass "mise gate (engine) ignores a vendored Project.toml"
+else bad "mise gate (engine) ignores a vendored Project.toml"; fi
+rm -rf "$JV/build"
+out_v="$(mise --root "$JV" --detect 2>&1)"
+if grep -q 'declared for no detected language: julia' <<<"$out_v"; then
+    pass "mise gate (--detect mirror) ignores a vendored Project.toml"
+else bad "mise gate (--detect mirror) ignores a vendored Project.toml"; fi
+
 echo ""
 echo "── Mint tokens ────────────────────────────────────────────"
 
+if bash "$REPO_DIR/scripts/is-template-tree.sh" "$REPO_DIR"; then
 expect_pass "token gate passes on the template" \
     bash "$REPO_DIR/scripts/check-mint-tokens.sh" --quiet --root "$REPO_DIR"
+else
+    echo "  SKIP  token gate on the template (not the template tree)"
+fi
 
 T="$WORK/tokens"; mkdir -p "$T/scripts" "$T/build/just" "$T/.machine_readable"
 cp "$REPO_DIR/build/just/repo-init.just" "$T/build/just/"
@@ -264,6 +319,37 @@ printf '# SPDX-License-Identifier: MPL-2.0\nname: {{PROJECT_NAME}}\n' > "$M2/REA
 expect_fail "token gate fails on an answerable token in a minted tree that still carries the generator" \
     bash "$REPO_DIR/scripts/check-mint-tokens.sh" --quiet --root "$M2"
 
+
+# Documents whose SUBJECT is a token (a changelog line about an unfilled
+# project-name token, a damage report, the checker's own comments) quote it in
+# prose. In a minted tree nothing can answer such a quotation, and the mint's
+# rewrite pass would turn the sentence into a false one, so they are listed in
+# .machine_readable/mint-verbatim.txt: the mint leaves them alone and neither
+# completeness check reads them. Positive and negative control on a fixture,
+# then a guard that the real list names every such document in this tree.
+# The placeholder gate exempts a template repo by name (GITHUB_REPOSITORY, which
+# CI sets to this repo), so those controls pin a child name to stay hermetic.
+M3="$WORK/minted-prose"; mkdir -p "$M3/build/just" "$M3/.machine_readable"
+cp "$REPO_DIR/build/just/repo-init.just" "$M3/build/just/"
+printf '= Changelog\n\nAn unfilled {{PROJECT_NAME}} passed the gate.\n' > "$M3/CHANGELOG.adoc"
+: > "$M3/.machine_readable/mint-verbatim.txt"
+expect_fail "token gate fails on prose that quotes a token when the document is not listed verbatim" \
+    bash "$REPO_DIR/scripts/check-mint-tokens.sh" --quiet --root "$M3"
+expect_fail "placeholder gate fails on the same prose when the document is not listed verbatim" \
+    env GITHUB_REPOSITORY=hyperpolymath/example-child bash "$REPO_DIR/scripts/check-no-placeholders.sh" "$M3"
+printf 'CHANGELOG.adoc   # prose quotes the project-name brace token\n' > "$M3/.machine_readable/mint-verbatim.txt"
+expect_pass "token gate passes once the prose document is listed verbatim" \
+    bash "$REPO_DIR/scripts/check-mint-tokens.sh" --quiet --root "$M3"
+expect_pass "placeholder gate passes once the prose document is listed verbatim" \
+    env GITHUB_REPOSITORY=hyperpolymath/example-child bash "$REPO_DIR/scripts/check-no-placeholders.sh" "$M3"
+for doc in CHANGELOG.adoc docs/reports/compliance/RSR-TEMPLATE-DAMAGE-2026-10-30.adoc \
+           docs/status/TEST-NEEDS.adoc scripts/survey-template-damage.sh \
+           scripts/check-mint-tokens.sh tests/aspect_tests.sh; do
+    if [ -f "$REPO_DIR/$doc" ] && grep -q '{{[A-Za-z_][A-Za-z0-9_]*}}' "$REPO_DIR/$doc"; then
+        expect_pass "mint-verbatim.txt lists $doc, which quotes a token in prose" \
+            grep -qE "^$doc([[:space:]]|\$)" "$REPO_DIR/.machine_readable/mint-verbatim.txt"
+    fi
+done
 echo ""
 echo "── Archetype prune ────────────────────────────────────────"
 

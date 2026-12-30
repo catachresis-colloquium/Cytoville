@@ -20,6 +20,8 @@ if [[ ! -d "$repo/archetypes" ]]; then
     echo "SKIP: $repo is not the template (no archetypes/); its container configs belong to the mint"
     exit 0
 fi
+yq --version 2>&1 | grep -q 'github.com/mikefarah/yq.*version v4\.' \
+  || { echo "FAIL: this test needs mikefarah yq v4 (CI pins v4.53.3); the yq on PATH is a different tool, or there is none" >&2; exit 1; }
 
 assert_value() {
     local file=$1 expression=$2 expected=$3 description=$4 actual
@@ -118,7 +120,7 @@ for port in 1 65535; do
     assert_value "$minted" '.services."demo-api".ports' "[\"$port:$port\"]" 'boundary port mapping'
     assert_value "$minted" '.services."demo-api".environment.APP_PORT' "\"$port\"" 'minted port remains a string'
     assert_value "$minted" '.services."demo-api".healthcheck.test' "[\"CMD\",\"curl\",\"-sf\",\"http://localhost:$port/health\"]" 'minted health URL'
-    assert_value "$minted" '.services.rokur.environment.ROKUR_BACKEND' "\"http://demo-api:$port\"" 'minted proxy backend'
+    assert_value "$minted" '.services.rokur.environment.ROKUR_BACKEND' "\"http://demo-api:$port\"" 'minted proxy backend' # NOSONAR shell:S5332: asserts an in-network compose backend URL fixture
     assert_value "$minted" '.services.rokur.depends_on."demo-api".condition' '"service_healthy"' 'minted dependency key'
     # A lookup alone also returns null for a missing key. Check membership
     # before its null value so a deleted volume declaration cannot pass.

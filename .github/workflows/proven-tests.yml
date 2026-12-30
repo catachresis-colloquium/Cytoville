@@ -31,7 +31,7 @@ jobs:
       NICKEL_SHA256: '9cba4dd65ae9915ec61f73033aafcff307a377665a83fd8f530df086763318cb'
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           submodules: recursive
@@ -43,16 +43,18 @@ jobs:
           git -C "$RUNNER_TEMP/standards" remote add origin https://github.com/metadatastician/standards.git
           git -C "$RUNNER_TEMP/standards" config core.sparseCheckout true
           printf '1-formats/deed/\n1-formats/k9/\n' > "$RUNNER_TEMP/standards/.git/info/sparse-checkout"
-          git -C "$RUNNER_TEMP/standards" fetch -q --depth 1 origin e064539116c2dcfdf282a4749dbd58c69961c7e6
+          git -C "$RUNNER_TEMP/standards" fetch -q --depth 1 origin f0b3cd4c464d33e1584f8528c17bce104555e256
           git -C "$RUNNER_TEMP/standards" checkout -q FETCH_HEAD
 
       - name: Set up Bun
-        uses: oven-sh/setup-bun@v2.2.0
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.2"
       - name: Install verified Nickel 1.18.0 (K9 L2 semantics)
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/nickel-bin"
-          curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location \
+          curl --connect-timeout 15 --speed-limit 32768 --speed-time 30 --max-time 300 --retry 2 --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location \
             "https://github.com/tweag/nickel/releases/download/${NICKEL_VERSION}/nickel-x86_64-linux" \
             --output "$RUNNER_TEMP/nickel-bin/nickel"
           echo "${NICKEL_SHA256}  $RUNNER_TEMP/nickel-bin/nickel" | sha256sum --check --strict
@@ -67,7 +69,7 @@ jobs:
       - name: Install verified Just 1.56.0 (matching mise.lock)
         run: |
           set -euo pipefail
-          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+          curl --connect-timeout 15 --speed-limit 32768 --speed-time 30 --max-time 300 --retry 2 --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
             https://github.com/casey/just/releases/download/1.56.0/just-1.56.0-x86_64-unknown-linux-musl.tar.gz \
             --output "$RUNNER_TEMP/just.tar.gz"
           echo "fa2a8ec1015d9df5330941ade12437488fc40d33f9c9f8cd4eb70a26de11b639  $RUNNER_TEMP/just.tar.gz" | sha256sum --check --strict
@@ -78,7 +80,7 @@ jobs:
 
       - name: Cache pinned ijson-jcs and panic-attack binaries
         id: cache-ijson
-        uses: actions/cache@v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/bin/ijson-jcs
@@ -96,6 +98,17 @@ jobs:
           cargo install --locked \
             --git https://github.com/hyperpolymath/panic-attack.git \
             --rev b5530834a839734d1d181bfe6edb0d43d4233cf4
+
+      - name: Install verified yq 4.53.3 for workflow-edge checks
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/yq-bin"
+          curl --connect-timeout 15 --speed-limit 32768 --speed-time 30 --max-time 300 --retry 2 --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+            https://github.com/mikefarah/yq/releases/download/v4.53.3/yq_linux_amd64 \
+            --output "$RUNNER_TEMP/yq-bin/yq"
+          echo "fa52a4e758c63d38299163fbdd1edfb4c4963247918bf9c1c5d31d84789eded4  $RUNNER_TEMP/yq-bin/yq" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/yq-bin/yq"
+          echo "$RUNNER_TEMP/yq-bin" >> "$GITHUB_PATH"
 
       - name: Run 3-outcome proven test, proof honesty, FFI, E2E & bench suite
         env:

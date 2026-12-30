@@ -35,12 +35,19 @@ TDIR="${1:-}"; PIN="${2:-}"; OUT="${3:-}"
 { [ -n "$TDIR" ] && [ -n "$PIN" ] && [ -n "$OUT" ]; } || usage
 ARCH="${ARCHETYPE:-}"
 if [ $# -gt 3 ]; then
-    [ "$4" = "--answers-from" ] && [ -n "${5:-}" ] || usage
+    if [ "$4" = "--answers-from" ] && [ -n "${5:-}" ]; then :; else usage; fi
     ANS_DEED="$5"
     READ="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/deed-field.sh"
     bash "$READ" --has "$ANS_DEED" mint-answers \
         || { echo "replay-mint: $ANS_DEED has no (mint-answers) clause; its mint cannot be replayed" >&2; exit 2; }
     ans() { bash "$READ" "$ANS_DEED" mint-answers "$1" 2>/dev/null || true; }
+    # (mint-answers :schema-version) says how to read the rest; none is the
+    # layout before versioning (schema 0). One this replayer does not know is
+    # refused, never read as if it were (fail closed).
+    case "$(ans schema-version)" in
+        ""|0|1) ;;
+        *) echo "replay-mint: $ANS_DEED records (mint-answers :schema-version \"$(ans schema-version)\"), which this replayer does not know (0, 1); use a newer scripts/replay-mint.sh" >&2; exit 2 ;;
+    esac
     PROJECT_NAME="$(ans project-name)" REPO="$(ans repo)" OWNER="$(ans owner)"
     AUTHOR="$(ans author)" AUTHOR_EMAIL="$(ans author-email)" AUTHOR_ORG="$(ans author-org)"
     AUTHOR_EMAIL_ALT="$(ans author-email-alt)" AUTHOR_ORCID="$(ans author-orcid)"
@@ -90,7 +97,15 @@ if [ -n "$GL" ]; then
 fi
 GIT_INDEX_FILE="$SCRATCH/index" g -C "$TDIR" checkout-index -a -f --prefix="$OUT/"
 g -C "$OUT" init -q -b main
-g -C "$OUT" add -A
+# Forced: OUT holds only the pinned tree's files, and a file the template
+# tracks although its .gitignore matches it is still one of them ("Use this
+# template" copies the tree as it is) (Codex and CodeRabbit review of #277).
+# The commit must then BE the pinned tree; a checkout that does not read back
+# as it was written (an eol or encoding attribute) is refused, not replayed.
+g -C "$OUT" add -f -A
+[ "$(g -C "$OUT" write-tree)" = "$(g -C "$TDIR" rev-parse "$PIN^{tree}")" ] || {
+    echo "replay-mint: the checkout of $PIN does not read back as its own tree (an attribute rewrites a file); it cannot be replayed exactly" >&2
+    exit 1; }
 g -C "$OUT" commit -q -m "Initial commit"
 g -C "$OUT" remote add origin "git@${FORGE:-github.com}:${OWNER:-}/${REPO:-}.git"
 

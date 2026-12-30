@@ -36,6 +36,10 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"   # build/container/stapeln -> r
 
 # Container engine — podman (recommended), nerdctl or docker.
 ENGINE="${CONTAINER_ENGINE:-podman}"
+case "$ENGINE" in
+    podman|nerdctl|docker) ;;
+    *) echo "error: unsupported container engine: '$ENGINE' (supported: podman, nerdctl, docker)." >&2; exit 2 ;;
+esac
 
 PUSH=""
 for arg in "$@"; do
@@ -50,6 +54,10 @@ CT_TAG="${CT_TAG:-latest}"
 
 IMAGE_NAME="cytoville"
 FULL_IMAGE="${CT_REGISTRY}/${IMAGE_NAME}:${CT_TAG}"
+if [[ "${1:-}" == --print-image ]]; then
+    printf '%s\n' "$FULL_IMAGE"
+    exit 0
+fi
 CTP_FILE="${SCRIPT_DIR}/${IMAGE_NAME}-${CT_TAG}.ctp"
 
 echo "=== Cytoville Cerro Torre Build Pipeline ==="

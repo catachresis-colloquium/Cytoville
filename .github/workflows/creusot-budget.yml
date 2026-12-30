@@ -21,7 +21,7 @@ jobs:
       rust_nightly: "nightly-2026-08-03"
       enforce_hollow: true
   acceptance:
-    name: Production resource proof acceptance
+    name: "Production resource proof acceptance"
     needs: budget
     if: always()
     runs-on: ubuntu-24.04

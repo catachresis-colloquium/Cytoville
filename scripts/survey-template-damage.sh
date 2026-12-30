@@ -17,7 +17,7 @@
 #
 # Usage:
 #   scripts/survey-template-damage.sh hyperpolymath/A.jl hyperpolymath/B.jl …
-#   scripts/survey-template-damage.sh --from-search 'org:hyperpolymath filename:Justfile "Cytoville"'
+#   scripts/survey-template-damage.sh --from-search 'org:hyperpolymath filename:Justfile "{{PROJECT_NAME}}"'
 #   options: --keep (leave the clones), --tsv (machine-readable table only)
 #
 # Exit: 0 survey completed (whatever it found); 1 could not complete; 2 usage.
@@ -28,14 +28,13 @@ set -uo pipefail
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GATES_DIR="$SELF_DIR"
 KEEP=0
-TSV=0
 QUERY=""
 REPOS=()
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --keep) KEEP=1; shift ;;
-        --tsv) TSV=1; shift ;;
+        --tsv) shift ;;   # accepted for compatibility; the table is the only output
         --from-search) QUERY="${2:-}"; shift 2 ;;
         -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) echo "survey-template-damage: unknown option: $1" >&2; exit 2 ;;
@@ -62,7 +61,7 @@ if [ "${#REPOS[@]}" -eq 0 ]; then
 fi
 
 WORK="$(mktemp -d)"
-[ "$KEEP" -eq 1 ] && echo "# clones kept in $WORK" || trap 'rm -rf "$WORK"' EXIT
+if [ "$KEEP" -eq 1 ]; then echo "# clones kept in $WORK"; else trap 'rm -rf "$WORK"' EXIT; fi
 
 gate() { # $1 gate script, $2 repo dir, rest: extra gate args
     local script="$1" dir="$2"; shift 2
@@ -75,7 +74,7 @@ gate() { # $1 gate script, $2 repo dir, rest: extra gate args
         | sed -E 's/^ *FAIL *//' | tr '\t' ' ')"
 }
 
-printf 'repo\tmise\tspdx\tpins\ttokens\n' 
+printf 'repo\tmise\tspdx\tpins\ttokens\n'
 for repo in "${REPOS[@]}"; do
     dir="$WORK/$(printf '%s' "$repo" | tr '/' '_')"
     if ! git clone --depth 1 --quiet "https://github.com/$repo.git" "$dir" 2>/dev/null; then

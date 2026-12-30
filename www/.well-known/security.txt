@@ -10,5 +10,5 @@
 Contact: mailto:j.d.a.jewell@open.ac.uk
 Expires: 2026-12-31T23:59:59.000Z
 Preferred-Languages: en
-Canonical: https://github.com/catachresis-colloquium/cytoville/.well-known/security.txt
+Canonical: https://raw.githubusercontent.com/catachresis-colloquium/cytoville/HEAD/www/.well-known/security.txt
 Policy: https://github.com/catachresis-colloquium/cytoville/blob/main/.github/SECURITY.md

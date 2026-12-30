@@ -6,6 +6,10 @@
 #
 # Usage: scripts/run-proven-suite.sh [--require-zig] [--bench] [--report FILE]
 #
+# --require-zig: the zig compiler must be present WHEN src/interface/ffi exists.
+# With no src/interface/ffi (pruned by an archetype) the Zig lane is reported as
+# NOT APPLICABLE (distinct from PASS, counted in the summary), not an error.
+#
 # Exit contract:
 #   0 = every tier passed (Silence on clean tree + Firing on every negative mutant)
 #   1 = a subject check, proof honesty lint, or contract test failed
@@ -50,6 +54,9 @@ fi
 
 subject_failures=0
 setup_failures=0
+passed_lanes=0
+na_lanes=0
+NA_LABELS=()
 
 # run_lane LABEL COMMAND... — run a lane and accumulate its outcome without
 # propagating its exit status: 2 increments setup_failures; other nonzero
@@ -59,8 +66,16 @@ run_lane() {
   shift
   printf '==> [proven-suite] %s\n' "$label"
   "$@" || rc=$?
+  record_lane "$label" "$rc"
+}
+
+# record_lane LABEL RC — account for one finished lane (see run_lane). A lane
+# that is a shell function of this script is run directly, then recorded here,
+# so every call to it is visible to a static reader.
+record_lane() {
+  local label="$1" rc="$2"
   case "$rc" in
-    0) printf '    PASS (0): %s\n' "$label" ;;
+    0) printf '    PASS (0): %s\n' "$label"; passed_lanes=$((passed_lanes + 1)) ;;
     2)
       printf '    INERT/SETUP (2): %s\n' "$label" >&2
       setup_failures=$((setup_failures + 1))
@@ -100,21 +115,32 @@ fi
 
 mapfile -t PROOF_FILES < <(find src verification .machine_readable/coaptation -name '*.idr' -type f | LC_ALL=C sort)
 
-# Only claim "Actually-Proven" when the Idris2 typechecker discharges every
-# module in the corpus; static escape-hatch totality verification without the
+# Only claim "Actually-Proven" when check-proofs.sh passes and its MANIFEST gates
+# every module in the corpus. That script checks each module from its own source
+# root and asks for holes; a bare `idris2 --check <path>` from here did neither,
+# and rejected every shipped module on its name. Static escape-hatch totality verification without the
 # Idris2 kernel is recorded honestly as "Static-Checked" (never overclaiming).
 PROOF_PROVENANCE="Static-Checked"
 if command -v idris2 >/dev/null 2>&1; then
-  idris_ok=1
-  for pf in "${PROOF_FILES[@]}"; do
-    if ! idris2 --check "$pf" >/dev/null 2>&1; then
-      idris_ok=0
-      subject_failures=$((subject_failures + 1))
-      printf '    FAIL (1): idris2 --check %s\n' "$pf" >&2
-    fi
-  done
-  if [ "$idris_ok" -eq 1 ] && [ "${#PROOF_FILES[@]}" -gt 0 ]; then
+  failures_before=$((subject_failures + setup_failures))
+  if require_file scripts/check-proofs.sh; then
+    run_lane "Idris2 proofs compile, no holes" bash scripts/check-proofs.sh idris2
+  fi
+  if [[ "$((subject_failures + setup_failures))" -eq "$failures_before" && "${#PROOF_FILES[@]}" -gt 0 ]]; then
     PROOF_PROVENANCE="Actually-Proven"
+    gated='|'
+    if [[ -f verification/proofs/idris2/MANIFEST ]]; then
+      while IFS='|' read -r root rel status _; do
+        [[ "$status" == gated ]] && gated+="${root%/}/$rel|"
+      done < verification/proofs/idris2/MANIFEST
+    fi
+    for pf in "${PROOF_FILES[@]}"; do
+      case "$gated" in
+        *"|$pf|"*) ;;
+        *) PROOF_PROVENANCE="Static-Checked"
+           printf '    not gated in the MANIFEST, so the report stays Static-Checked: %s\n' "$pf" ;;
+      esac
+    done
   fi
 fi
 
@@ -166,8 +192,12 @@ require_file tests/proven_suite_test.sh && \
   run_lane "Proven tools Silence + Firing self-tests" bash tests/proven_suite_test.sh
 require_file tests/workflows/check_ijson_jcs_test.sh && \
   run_lane "I-JSON/JCS Silence + Firing self-tests" bash tests/workflows/check_ijson_jcs_test.sh
+require_file tests/workflows/check_action_pinning_test.sh && \
+  run_lane "Action-pinning gate Silence + Firing + mutants self-tests" bash tests/workflows/check_action_pinning_test.sh
 require_file tests/workflows/squabble_gate_test.sh && \
   run_lane "CICD-Squabbler & required-context Silence + Firing self-tests" bash tests/workflows/squabble_gate_test.sh
+require_file tests/workflows/secret_scanner_contract_test.sh && \
+  run_lane "Secret scanner three-context contract Silence + Firing self-tests" bash tests/workflows/secret_scanner_contract_test.sh
 require_file tests/shape/check_root_shape_test.sh && \
   run_lane "Root shape Silence + Firing self-tests" bash tests/shape/check_root_shape_test.sh
 require_file www/tests/run-all.sh && \
@@ -179,8 +209,37 @@ run_zig_ffi_tests() {
   bash tests/ffi_strings_test.sh
 }
 
-if command -v zig >/dev/null 2>&1; then
-  run_lane "Zig FFI layout, pointer boundary and C caller tests" run_zig_ffi_tests
+# mark_not_applicable LABEL REASON — record a lane that has no subject in this
+# tree. It is a distinct outcome: not PASS (nothing was verified) and not FAIL
+# (nothing is wrong). It is printed at the lane and again, counted, in the
+# closing summary, so a green run can never be read as "the lane passed".
+mark_not_applicable() {
+  printf '==> [proven-suite] %s\n' "$1"
+  printf '    NOT APPLICABLE: %s\n' "$2"
+  na_lanes=$((na_lanes + 1))
+  NA_LABELS+=("$1 ($2)")
+  [ "${GITHUB_ACTIONS:-}" = "true" ] && \
+    printf '::notice title=proven-suite lane not applicable::%s (%s)\n' "$1" "$2"
+  return 0
+}
+
+# --require-zig means "when there is Zig to test, the compiler must be present".
+# It does NOT mean "src/interface/ffi must exist": an archetype may prune the
+# FFI seam on purpose (rust-cli drops src/interface/), and CI passes the flag
+# unconditionally across archetypes. With no ffi directory there is no subject,
+# so the lane is NOT APPLICABLE whether or not zig is installed and whether or
+# not --require-zig is given; that is checked FIRST so a pruned tree is not
+# failed for lacking a compiler it has no use for. The lane is reported, never
+# silently dropped, and is counted apart from passes in the summary.
+if [ ! -d src/interface/ffi ]; then
+  mark_not_applicable "Zig FFI ABI layout & memory-leak unit tests" \
+    "not applicable: src/interface/ffi absent (pruned by archetype)"
+elif command -v zig >/dev/null 2>&1; then
+  if bash scripts/interface-import-only.sh .; then
+    run_lane "Zig FFI package tests" bash -c 'cd src/interface/ffi && zig build test'
+  else
+    run_lane "Zig FFI ABI layout & memory-leak unit tests" run_zig_ffi_tests
+  fi
 elif [ "$REQUIRE_ZIG" -eq 1 ]; then
   printf '    INERT/SETUP (2): zig compiler required (--require-zig) but missing on PATH\n' >&2
   setup_failures=$((setup_failures + 1))
@@ -207,6 +266,12 @@ if [ "$RUN_BENCH" -eq 1 ]; then
   fi
 fi
 
+printf 'proven-suite: lanes: %d passed, %d failed, %d setup/inert, %d not applicable\n' \
+  "$passed_lanes" "$subject_failures" "$setup_failures" "$na_lanes"
+for _na in "${NA_LABELS[@]+"${NA_LABELS[@]}"}"; do
+  printf 'proven-suite: NOT APPLICABLE (not a pass): %s\n' "$_na"
+done
+
 if [ "$setup_failures" -gt 0 ]; then
   printf 'proven-suite: SETUP/INERT FAILURE (%d setup, %d subject)\n' "$setup_failures" "$subject_failures" >&2
   exit 2
@@ -215,5 +280,9 @@ if [ "$subject_failures" -gt 0 ]; then
   printf 'proven-suite: SUBJECT FAILURE (%d failing lane(s))\n' "$subject_failures" >&2
   exit 1
 fi
-printf 'proven-suite: ALL LANES PASSED\n'
-exit 0
+if [ "$na_lanes" -gt 0 ]; then
+  printf 'proven-suite: ALL APPLICABLE LANES PASSED (%d lane(s) not applicable and NOT verified)\n' "$na_lanes"
+else
+  printf 'proven-suite: ALL LANES PASSED\n'
+fi
+(exit 0)

@@ -8,7 +8,7 @@
 # cicd-squabbler's own squabble-action.yml pattern) so it can never be felled
 # by a third-party action tag move or lockfile mismatch:
 #   1. Checks out the exact commit under test via git HTTP header auth;
-#   2. Installs Bun 1.4.2 (sha256-verified) and runs offline Silence + Firing
+#   2. Installs Bun 1.4.2 (sha256-verified) and runs Silence + Firing
 #      self-tests (`squabble_gate_test.sh`) plus `check-required-contexts.sh`;
 #   3. Installs the pinned `squabble` v0.1.0 release binary through
 #      `.github/actions/squabble/install.sh` (sha256 + GitHub SLSA provenance
@@ -56,12 +56,23 @@ jobs:
       - name: Install verified Bun 1.4.2
         run: |
           set -euo pipefail
-          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+          curl --connect-timeout 15 --speed-limit 32768 --speed-time 30 --max-time 300 --retry 2 --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
             https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-x64.zip \
             --output "$RUNNER_TEMP/bun.zip"
           echo "36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913  $RUNNER_TEMP/bun.zip" | sha256sum --check --strict
           unzip -q "$RUNNER_TEMP/bun.zip" -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/bun-linux-x64" >> "$GITHUB_PATH"
+
+      - name: Install verified yq 4.53.3 for workflow-edge checks
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/yq-bin"
+          curl --connect-timeout 15 --speed-limit 32768 --speed-time 30 --max-time 300 --retry 2 --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+            https://github.com/mikefarah/yq/releases/download/v4.53.3/yq_linux_amd64 \
+            --output "$RUNNER_TEMP/yq-bin/yq"
+          echo "fa52a4e758c63d38299163fbdd1edfb4c4963247918bf9c1c5d31d84789eded4  $RUNNER_TEMP/yq-bin/yq" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/yq-bin/yq"
+          echo "$RUNNER_TEMP/yq-bin" >> "$GITHUB_PATH"
 
       - name: Squabble guards & required-context self-tests
         env:

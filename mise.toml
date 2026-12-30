@@ -1,15 +1,16 @@
 # SPDX-License-Identifier: MPL-2.0
+# SPDX-FileCopyrightText: 2026 Jonathan D.A. Jewell (hyperpolymath) <j.d.a.jewell@open.ac.uk>
 #
 # The toolchain for this repository (rust zig idris2 elixir bash). Rendered at mint by
 # scripts/render-mise.sh from the languages the tree declares; the language→tool
 # table is build/just/provision-lib.sh's, so this file and `just doctor` cannot
 # disagree. Specs are `latest`; mise.lock records the concrete version and
 # per-platform checksum of each. Refresh both with: just toolchain-refresh
-# Canon: hyperpolymath/standards 3-practice/provisioning (TRUST-DEFAULTS §toolchain).
+# Canon: metadatastician/standards 3-practice/provisioning (TRUST-DEFAULTS §toolchain).
 # Estate policy: no python, node/npm/yarn, make or nix here. JavaScript runs
 # Bun > Deno > pnpm from one package.json (LANGUAGE-POLICY §1.4).
 #
-# Hand-edited project tools belong below the table's end, never by replacing it:
+# Hand-edited project tools belong below the table's end, never by replacing it.
 # `scripts/check-mise-language.sh` fails when a tool matches no detected
 # language, and when a detected language's tool is missing.
 

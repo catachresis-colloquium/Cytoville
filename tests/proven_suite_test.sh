@@ -369,8 +369,8 @@ if command -v jq >/dev/null 2>&1; then
 
   # Validate shapes directly as units: every malformed shape must produce an
   # error list, while still allowing the documented minimum of three workloads.
-  assert_rc 0 'benchmark shape validation rejects malformed containers and workload fields' \
-    jq -n -e -L "$REPO_ROOT/scripts" 'include "bench-stats";
+  IFS= read -r -d '' _sq373 <<'__SQ__' || true
+include "bench-stats";
       {schema_version:1,suite:"proven-bench",results:[
         {name:"a",median_ns:1,iterations:5,checksum:true},
         {name:"b",median_ns:4,iterations:5,checksum:true},
@@ -380,9 +380,12 @@ if command -v jq >/dev/null 2>&1; then
          ($valid | .results[0].name = 1), ($valid | .results[0].median_ns = null),
          ($valid | .results[0].iterations = 0), ($valid | .results[0].iterations = -1),
          ($valid | .results[0].iterations = "5")] as $invalid
-      | ($valid | bench_errors == []) and all($invalid[]; bench_errors | length > 0)'
-  assert_rc 0 'baseline shape validation rejects invalid statistics and container types' \
-    jq -e -L "$REPO_ROOT/scripts" 'include "bench-stats";
+      | ($valid | bench_errors == []) and all($invalid[]; bench_errors | length > 0)
+__SQ__
+  assert_rc 0 'benchmark shape validation rejects malformed containers and workload fields' \
+    jq -n -e -L "$REPO_ROOT/scripts" "$_sq373"
+  IFS= read -r -d '' _sq385 <<'__SQ__' || true
+include "bench-stats";
       . as $valid
       | [null, [], ($valid | .kind = "other"), ($valid | .schema_version = 2),
          ($valid | .workloads = []), ($valid | del(.workloads.gamma)),
@@ -390,7 +393,10 @@ if command -v jq >/dev/null 2>&1; then
          ($valid | .workloads.alpha.mean_median_ns = "100"),
          ($valid | .workloads.alpha.mean_loo_ratio = -1),
          ($valid | .workloads.alpha.iterations = null)] as $invalid
-      | ($valid | baseline_errors == []) and all($invalid[]; baseline_errors | length > 0)' \
+      | ($valid | baseline_errors == []) and all($invalid[]; baseline_errors | length > 0)
+__SQ__
+  assert_rc 0 'baseline shape validation rejects invalid statistics and container types' \
+    jq -e -L "$REPO_ROOT/scripts" "$_sq385" \
       "$WORK/equal-baseline.json"
 
   # A changed workload set cannot be averaged into a baseline, even with
@@ -444,9 +450,19 @@ assert_rc 0 'failure does not suppress later aggregation' cmp "$WORK/expected-ca
 echo "=== 7. Isolated runner and lock portability regressions ==="
 assert_rc 0 'runner outcome and benchmark output contracts' bash "$REPO_ROOT/tests/run_proven_suite_test.sh"
 assert_rc 0 'actions.lock guards on POSIX mawk' bash "$REPO_ROOT/tests/workflows/check_lock_sync_test.sh"
-if command -v zig >/dev/null 2>&1; then
+assert_rc 0 'lock-sync-fix repairs Dependabot lock drift' bash "$REPO_ROOT/tests/workflows/lock_sync_fix_test.sh"
+if bash "$REPO_ROOT/scripts/interface-pruned.sh" "$REPO_ROOT"; then
+  echo '  N/A: the child deed records removal of the template FFI scaffold'
+elif bash "$REPO_ROOT/scripts/interface-import-only.sh" "$REPO_ROOT"; then
+  echo '  N/A: the child imports a C ABI. Its Zig build manifest defines its FFI tests.'
+elif command -v zig >/dev/null 2>&1; then
   assert_rc 0 'Cytoville native boundary and C caller regressions' bash "$REPO_ROOT/tests/ffi_strings_test.sh"
+else
+  # Never a silent skip: the scaffold exists and is not declared removed, so this case
+  # SHOULD have run. CI installs zig; a machine without it must say what it did not check.
+  echo '  SKIP: zig is not installed; Cytoville native boundary and C caller regressions were NOT run'
 fi
+assert_rc 0 'FFI-test applicability follows the deed' bash "$REPO_ROOT/tests/interface-pruned-test.sh"
 
 echo "proven_suite_test: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -26,7 +26,7 @@ groove-setup:
     echo "═══════════════════════════════════════════════════"
     echo ""
     echo "Check PORT-REGISTRY.md before assigning a port:"
-    echo "  https://github.com/hyperpolymath/standards/blob/main/PORT-REGISTRY.md"
+    echo "  https://github.com/metadatastician/standards/blob/main/PORT-REGISTRY.md"
     echo ""
 
     read -rp "Primary port for this service: " PORT
@@ -78,7 +78,7 @@ verify-template:
     fi
 
     # Check for template defaults still present
-    if grep -q 'cytoville' Justfile 2>/dev/null; then
+    if grep -Eq '^[[:space:]]*(export[[:space:]]+)?project[[:space:]]*:=[[:space:]]*"rsr-''template-repo"[[:space:]]*(#.*)?$' Justfile 2>/dev/null; then
         echo "⚠ Justfile still references 'cytoville' — update project name"
         FOUND=1
     fi

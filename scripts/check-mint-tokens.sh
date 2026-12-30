@@ -10,11 +10,11 @@
 # A token with no answer is not a reminder, it is a defect that ships. Measured
 # downstream: a minted Julia repo carried
 #
-#     Justfile         project := "Cytoville"   tier := "{{tier}}"
-#     .envrc           PROJECT_NAME="Cytoville"  RSR_TIER="infrastructure"
-#     .reuse/dep5      Upstream-Name: Cytoville
-#     Containerfile    # Copyright (c) ... (catachresis-colloquium)
-#     devcontainer.json, .devcontainer/Containerfile  Cytoville
+#     Justfile         project := "{{PROJECT_NAME}}"   tier := "{{tier}}"
+#     .envrc           PROJECT_NAME="{{PROJECT_NAME}}"  RSR_TIER="infrastructure"
+#     .reuse/dep5      Upstream-Name: {{PROJECT_NAME}}
+#     Containerfile    # Copyright (c) ... ({{OWNER}})
+#     devcontainer.json, .devcontainer/Containerfile  {{PROJECT_NAME}}
 #
 # because the mint had no answer for those tokens IN THOSE FILES, and nothing
 # checked. The repo's own `check-no-placeholders.sh` would have caught it — in
@@ -73,7 +73,7 @@ if [ ! -d "$ROOT/archetypes" ]; then
     # (.machine_readable/mint-verbatim.txt) and the child's Justfile imports it,
     # so testing for the recipe never fired: children looked like the template,
     # every token they carried counted as "the generator will answer this", and
-    # an unfilled Cytoville passed — in the gate and in
+    # an unfilled {{PROJECT_NAME}} passed — in the gate and in
     # survey-template-damage.sh, which reads it.
     #
     # archetypes/ is the marker because the mint deletes it (repo-init's prune
@@ -107,7 +107,7 @@ ANSWERS=""
 # command substitutions (tests, the mint's pre-write gate), where a PID-named
 # temp file is shared by the outer and inner shell often enough to hand one of
 # them a half-written list — measured as an intermittent "the mint cannot
-# answer Cytoville" on a tree where it demonstrably can.
+# answer {{PROJECT_NAME}}" on a tree where it demonstrably can.
 if [ "$MINTED_TREE" -eq 1 ]; then
     info "no archetypes/ — minted tree; no token has an answer here"
 else
@@ -119,7 +119,7 @@ fi
 # ── What the mint edits ─────────────────────────────────────────────────────
 VERBATIM_LIST="$ROOT/.machine_readable/mint-verbatim.txt"
 mapfile -t VERBATIM < <(
-    [ -f "$VERBATIM_LIST" ] && sed -e 's/#.*//' -e 's/[[:space:]]*$//' "$VERBATIM_LIST" | grep -v '^$' || true
+    if [ -f "$VERBATIM_LIST" ]; then sed -e 's/#.*//' -e 's/[[:space:]]*$//' "$VERBATIM_LIST" | grep -v '^$' || true; fi
 )
 
 is_verbatim() {
@@ -159,7 +159,7 @@ list_files() {
         find "$ROOT" -type f -print0
     fi | sort -zu | while IFS= read -r -d '' f; do
         rel="${f#"$ROOT"/}"
-        [ -f "$ROOT/$rel" ] && [ ! -L "$ROOT/$rel" ] || continue
+        if [ -f "$ROOT/$rel" ] && [ ! -L "$ROOT/$rel" ]; then :; else continue; fi
         case "$rel" in */.git/*) continue ;; esac
         is_verbatim "$rel" && continue
         grep -qIE '\{\{[A-Za-z_][A-Za-z0-9_]*\}\}' "$ROOT/$rel" 2>/dev/null || continue

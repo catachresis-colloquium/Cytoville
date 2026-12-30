@@ -34,8 +34,15 @@ The owner corrected the Actions allowlist on 2026-11-07. Hosted proof run
 42365155854 passed with the singleton-report parser backport tracked in
 `hyperpolymath/cicd-suite#92`.
 
-`base.json` declares `Production resource proof acceptance` and `Rust standalone
-tools and workspace gate`, with strict checks and no bypass actors. The first
+`base.json` is the template's canonical pull-request payload again (standards
+D106: zero-bypass protection comes from standalone floor rulesets, so
+Cytoville no longer keeps a local `bypass_actors: []` copy of it; template
+replay-merge of 2026-12-28). The two required contexts it used to carry,
+`Production resource proof acceptance` and `Rust standalone tools and
+workspace gate`, now live in the standalone zero-bypass payload
+`required-checks.json` (ruleset `Required-Checks`), with strict checks. That
+file is intent only until the owner applies it; until then the live Base
+ruleset described below remains what enforces them. The first
 is a local, statically verifiable producer that requires the entire shared
 proof job to succeed; failure, cancellation and skipping cannot pass it.
 Both contexts are mapped in `.machine_readable/required-contexts-allow.txt`.

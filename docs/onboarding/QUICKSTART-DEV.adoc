@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC-BY-SA-4.0
 // Copyright (c) Jonathan D.A. Jewell <j.d.a.jewell@open.ac.uk>
 // Template: QUICKSTART-DEV.adoc — clone → build → test → PR
-// Replace cytoville, UNASSIGNED, UNASSIGNED, UNASSIGNED with actuals
+// Replace cytoville, just build, just test, UNASSIGNED with actuals
 = cytoville — Quick Start for Developers
 :toc:
 :toclevels: 2
@@ -32,14 +32,14 @@ just setup-dev
 
 [source,bash]
 ----
-UNASSIGNED
+just build
 ----
 
 == Test
 
 [source,bash]
 ----
-UNASSIGNED
+just test
 ----
 
 == Project Structure
@@ -99,6 +99,6 @@ Or read the repo deed (`*_chora.deed` at root) and `.claude/CLAUDE.md` directly.
 
 == Get Help
 
-* **Architecture**: link:EXPLAINME.adoc[EXPLAINME.adoc]
+* **Architecture**: link:../../EXPLAINME.adoc[EXPLAINME.adoc]
 * **Wiki**: https://github.com/catachresis-colloquium/cytoville/wiki
 * **Report issue**: `just help-me`

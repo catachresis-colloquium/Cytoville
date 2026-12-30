@@ -29,7 +29,7 @@ jobs:
   # ---------------------------------------------------------------------------
   deed-validate:
     name: Validate DEED manifests
-    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -43,7 +43,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: metadatastician/standards
-          ref: e064539116c2dcfdf282a4749dbd58c69961c7e6
+          ref: f0b3cd4c464d33e1584f8528c17bce104555e256
           path: .standards-deed
           sparse-checkout: |
             1-formats/deed
@@ -70,7 +70,7 @@ jobs:
   # ---------------------------------------------------------------------------
   k9-validate:
     name: Validate K9 contracts
-    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -87,7 +87,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: metadatastician/standards
-          ref: e064539116c2dcfdf282a4749dbd58c69961c7e6
+          ref: f0b3cd4c464d33e1584f8528c17bce104555e256
           path: .standards-k9
           sparse-checkout: 1-formats/k9
           sparse-checkout-cone-mode: true
@@ -96,7 +96,7 @@ jobs:
         run: |
           set -euo pipefail
           URL="https://github.com/tweag/nickel/releases/download/${NICKEL_VERSION}/nickel-x86_64-linux"
-          curl -sSfL --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 -o "$RUNNER_TEMP/nickel" "$URL"
+          curl --connect-timeout 15 --speed-limit 32768 --speed-time 30 --max-time 300 --retry 2 -sSfL --proto '=https' --proto-redir '=https' --tlsv1.2 -o "$RUNNER_TEMP/nickel" "$URL"
           echo "${NICKEL_SHA256}  ${RUNNER_TEMP}/nickel" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/nickel"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
@@ -146,37 +146,38 @@ jobs:
           path: ${{ runner.temp }}/k9-grid/badge.json
           if-no-files-found: error
 
-  # The live README badge: badges/k9.json (shields endpoint schema) published to
-  # the generated `governance-badges` ORPHAN branch on every push to main.
+  # The live README badge: badges/k9.json (shields endpoint schema), staged here
+  # and DEPLOYED by pages.yml to the repository's GitHub Pages site on every push
+  # to main.
+  #
+  # It is no longer written to a branch. The estate's Branch-Floor ruleset
+  # applies to every branch and requires a pull request, so a direct write to
+  # the old `governance-badges` orphan branch was refused (HTTP 409/422). A Pages
+  # deployment is not a branch write, so the ruleset is satisfied, not bypassed.
   #
   # Operational contract (the long form is in .github/workflows/README.adoc):
-  #   * the branch is generated output - no common ancestor with main, no PR,
-  #     never merged. That is why the branch is built with `parents: []` and
-  #     never with main's head;
-  #   * identical bytes produce NO commit;
+  #   * this job only STAGES the badge and uploads it as the
+  #     `governance-badge-site` artifact; pages.yml (workflow_run) deploys it;
   #   * only a `success` lane result may render brightgreen;
   #   * skipped, cancelled, unavailable and unrecognised states render
-  #     lightgrey. Running with a skipped lane PUBLISHES grey; it must never
-  #     leave a previous green badge in place, which is why this job no longer
-  #     excludes `needs.k9-validate.result == 'skipped'`.
+  #     lightgrey. Running with a skipped lane STAGES grey; it must never
+  #     leave a previous green badge in place, which is why this job does not
+  #     exclude `needs.k9-validate.result == 'skipped'`.
   #
   # scripts/governance-badge.js owns the whole decision, so it can be unit
   # tested without a repository, a token or a network.
   badges:
     name: Publish the lane badges
     needs: k9-validate
+    # Skipped on a merge_group event on purpose: a queue commit is not yet on main, and
+    # publishing its badge would deploy an unmerged state. Safe because no gate-required
+    # check hangs on this job (it is not in the deed's ci-gate clause); scripts/check-merge-group-ready.sh
+    # lists it under SKIPS-ON-MERGE-GROUP and fails if a required job ever skips.
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      contents: write
-    # One publisher at a time per repository. The contents API is ALSO
-    # sha-checked, so a race that slips past the queue is detected (409) and
-    # re-evaluated against what the other run wrote instead of blindly
-    # overwriting it.
-    concurrency:
-      group: governance-badges-${{ github.repository }}
-      cancel-in-progress: false
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -200,24 +201,31 @@ jobs:
           name: k9-grid
           path: ${{ runner.temp }}/k9-grid
 
-      - name: Publish badges/k9.json to the governance-badges branch
+      # Exit 3 (grey because the lane evidence was unusable) still writes the
+      # honest grey badge, and the upload below still runs, so the deployed
+      # badge stops claiming success; the step itself then fails the run.
+      - name: Publish badges/k9.json (stage it for the Pages deployment)
         env:
-          GITHUB_TOKEN: ${{ github.token }}
           LANE_RESULT: ${{ needs.k9-validate.result }}
           ARTIFACT: ${{ runner.temp }}/k9-grid/badge.json
-          BRANCH: governance-badges
+          OUT_DIR: ${{ runner.temp }}/governance-badge-site
           DEST: badges/k9.json
-          SOURCE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          bun scripts/governance-badge.js publish \
+          bun scripts/governance-badge.js stage \
             --label K9 \
             --lane-result "$LANE_RESULT" \
             --artifact "$ARTIFACT" \
-            --branch "$BRANCH" \
-            --path "$DEST" \
-            --repo "$GITHUB_REPOSITORY" \
-            --source-sha "$SOURCE_SHA"
+            --out-dir "$OUT_DIR" \
+            --path "$DEST"
+
+      - name: Upload the badge for the Pages deployment
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: governance-badge-site
+          path: ${{ runner.temp }}/governance-badge-site
+          if-no-files-found: error
 
   # ---------------------------------------------------------------------------
   # Job 3: Empty-linter — invisible character detection
@@ -381,41 +389,27 @@ jobs:
         with:
           persist-credentials: false
 
+      # One script, shared with eclexiaiser-validate.yml and the scorecards. FAILS CLOSED: a missing
+      # manifest fails unless the repo deed declares it removed in (variant (paths :removed)), which
+      # is an explicit SKIP, never a pass.
       - name: Check and validate eclexiaiser manifest
         id: eclex
-        run: |
-          if [ ! -f "eclexiaiser.toml" ]; then
-            if [ -f "Containerfile" ]; then
-              echo "::warning::Containerfile present but no eclexiaiser.toml. Run \`eclexiaiser init\` to scaffold energy/carbon budgets."
-            fi
-            echo "has_manifest=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          echo "has_manifest=true" >> "$GITHUB_OUTPUT"
-          err=0
-          grep -qE '^[[:space:]]*\[project\]'        eclexiaiser.toml || { echo "::error file=eclexiaiser.toml::[project] section is required"; err=1; }
-          grep -qE '^[[:space:]]*name[[:space:]]*=[[:space:]]*"[^"]+"' eclexiaiser.toml || { echo "::error file=eclexiaiser.toml::a non-empty name is required"; err=1; }
-          grep -qE '^[[:space:]]*\[\[functions\]\]'  eclexiaiser.toml || { echo "::error file=eclexiaiser.toml::at least one [[functions]] entry is required"; err=1; }
-          if [ "$err" -ne 0 ]; then
-            exit 1
-          fi
-          fns=$(grep -cE '^[[:space:]]*\[\[functions\]\]' eclexiaiser.toml)
-          echo "Valid: eclexiaiser.toml structure present (${fns} function block(s))"
+        run: bash scripts/check-eclexiaiser-manifest.sh .
 
       - name: Write summary
+        if: always()
         env:
-          HAS_MANIFEST: ${{ steps.eclex.outputs.has_manifest }}
+          ECLEX_STATUS: ${{ steps.eclex.outputs.status }}
         run: |
-          if [ "$HAS_MANIFEST" = "true" ]; then
-            echo "## Eclexiaiser Manifest" >> "$GITHUB_STEP_SUMMARY"
-            echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo ":white_check_mark: **eclexiaiser.toml** present and valid." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "## Eclexiaiser Manifest" >> "$GITHUB_STEP_SUMMARY"
-            echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo ":ballot_box_with_check: No eclexiaiser.toml. Add one with \`eclexiaiser init\` for energy/carbon tracking." >> "$GITHUB_STEP_SUMMARY"
-          fi
+          {
+            echo "## Eclexiaiser Manifest"
+            echo ""
+            case "$ECLEX_STATUS" in
+              valid)            echo ":white_check_mark: **.machine_readable/configs/eclexiaiser.toml** present and valid." ;;
+              declared-removed) echo ":ballot_box_with_check: Not applicable: the repo deed declares the manifest removed in \`(variant (paths :removed))\`. This is a skip, not a pass." ;;
+              *)                echo ":x: Eclexiaiser manifest check failed (${ECLEX_STATUS:-no status}). See the step log." ;;
+            esac
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------
   # Job 6: Canon lockstep — does this template still implement the canon?
@@ -427,50 +421,37 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Fetch the canon's released identity
-        id: canon
+      # The decision is scripts/canon-pin-check.sh (tested offline by
+      # tests/workflows/canon_pin_check_test.sh); these steps only fetch.
+      # Two-phase lockstep: the spine may adopt a canon AHEAD of its release
+      # by naming the open canon PR in the clause (:proposed-by
+      # "metadatastician/standards#N"); the pin must then equal canon.lock at
+      # that PR's head. Standards Gate A checks the other side.
+      - name: Checkout repository (for the decision script)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare this repo's declared pin with the canon
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          REPO: ${{ github.repository }}
+          # gh reads the token from the environment, so it never appears in a
+          # command line (where a curl -H would put it in the process list).
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          CANON_REPO="metadatastician/standards"
           LOCK="$RUNNER_TEMP/canon.lock"
-          URL="https://raw.githubusercontent.com/metadatastician/standards/main/canon.lock"
+          URL="https://raw.githubusercontent.com/${CANON_REPO}/main/canon.lock"
           if ! curl -fsSL --retry 3 --max-time 30 "$URL" -o "$LOCK"; then
             echo "::error::could not fetch canon.lock from $URL"
             exit 1
           fi
-          rec="$(awk '
-            /^[[:space:]]*#/ { next }
-            /^criteria[[:space:]]*=/ { on=1 }
-            on {
-              line=$0; sub(/#.*/,"",line); rec = rec " " line
-              if (line ~ /}/) { on=0 }
-            }
-            END { print rec }' "$LOCK")"
-          want="$(printf '%s\n' "$rec" \
-            | grep -oE 'sha256[[:space:]]*=[[:space:]]*"[0-9a-f]{64}"' \
-            | grep -oE '[0-9a-f]{64}' | head -1)"
-          if [ -z "$want" ]; then
-            echo "::error::canon.lock carries no criteria sha256"
-            exit 1
-          fi
-          echo "want=$want" >> "$GITHUB_OUTPUT"
-
-      - name: Compare this repo's declared pin
-        env:
-          WANT: ${{ steps.canon.outputs.want }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          REPO: ${{ github.repository }}
-          TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
           # Find the deed the way the rest of the estate does: exactly one
           # *_chora.deed at the root. Building the name from the repo name
           # fails when the forge name's case differs from the deed's.
-          if ! roots="$(curl -fsSL --retry 3 --max-time 30 \
-              -H "Authorization: Bearer ${TOKEN}" \
-              -H "Accept: application/vnd.github+json" \
-              -H "X-GitHub-Api-Version: 2022-11-28" \
-              "https://api.github.com/repos/${REPO}/contents?ref=${HEAD_SHA}" \
-              | jq -r '.[] | select(.type == "file") | .name | select(endswith("_chora.deed"))')"; then
+          if ! roots="$(gh api "repos/${REPO}/contents?ref=${HEAD_SHA}" \
+              --jq '.[] | select(.type == "file") | .name | select(endswith("_chora.deed"))')"; then
             echo "::error::could not list the root of ${REPO} at ${HEAD_SHA:0:7}"
             exit 1
           fi
@@ -481,84 +462,55 @@ jobs:
           fi
           DEED_NAME="$roots"
           DEED="$RUNNER_TEMP/repo.deed"
-          API="https://api.github.com/repos/${REPO}/contents/${DEED_NAME}?ref=${HEAD_SHA}"
-          if ! curl -fsSL --retry 3 --max-time 30 \
-              -H "Authorization: Bearer ${TOKEN}" \
-              -H "Accept: application/vnd.github.raw" \
-              -H "X-GitHub-Api-Version: 2022-11-28" \
-              "$API" -o "$DEED"; then
+          if ! gh api -H "Accept: application/vnd.github.raw" \
+              "repos/${REPO}/contents/${DEED_NAME}?ref=${HEAD_SHA}" > "$DEED"; then
             echo "::error::no $DEED_NAME at ${HEAD_SHA:0:7} — this repo cannot declare a canon pin"
             exit 1
           fi
           echo "deed: $DEED_NAME @ ${HEAD_SHA:0:7}"
-
-          deed_canon() {
-              _clauses="$(awk 'BEGIN { bs = sprintf("%c", 92); dq = sprintf("%c", 34) } { o = ""; q = 0; for (i = 1; i <= length($0); i++) { c = substr($0, i, 1); if (q && c == bs) { o = o c substr($0, i + 1, 1); i++; continue } if (c == dq) q = !q; else if (!q && c == ";") break; o = o c } printf "%s ", o }' "$2" | grep -oE '[(]canon[[:space:]][^()]*[)]')" || true
-              _n="$(echo "$_clauses" | grep -c '(canon' || true)"
-              if [ "$_n" != "1" ]; then
-                  echo "deed_canon: $2 carries ${_n:-0} (canon …) clauses, need exactly 1" >&2
-                  return 0
-              fi
-              echo "$_clauses" | grep -oE ':'"$1"'[[:space:]]+"[^"]*"' | head -1 | sed -E 's/^[^"]*"//; s/"$//' || true
-          }
-          canon_key() {
-            awk -v key="$1" '
-              /^[[:space:]]*#/ { next }
-              /^\[/ { f = ($0 == "[canon]") ? 1 : 0; next }
-              f && $0 ~ "^[[:space:]]*" key "[[:space:]]*=" {
-                sub(/^[^=]*=[[:space:]]*/, ""); gsub(/^["[:space:]]+|["[:space:]]+$/, ""); print; exit
-              }' "$2"
-          }
-          artefact_hash() {
-            awk -v key="$1" '
-              $0 ~ "^" key "[[:space:]]*=" { f = 1 }
-              f { buf = buf " " $0 }
-              f && /sha256[[:space:]]*=/ { print buf; exit }
-            ' "$2" | grep -oE '[0-9a-f]{64}' | head -1
-          }
-
-          want_crit="$WANT"
-          want_gates="$(artefact_hash gates "$RUNNER_TEMP/canon.lock")"
-          want_ver="$(canon_key version "$RUNNER_TEMP/canon.lock")"
-          got_crit="$(deed_canon criteria-sha256 "$DEED")"
-          got_gates="$(deed_canon gates-sha256 "$DEED")"
-          got_ver="$(deed_canon version "$DEED")"
-
-          for pair in "want_crit:$want_crit" "want_gates:$want_gates" \
-                      "got_crit:$got_crit" "got_gates:$got_gates"; do
-            if ! printf '%s' "${pair#*:}" | grep -qxE '[0-9a-f]{64}'; then
-              echo "::error::${pair%%:*} is not a sha256 (got '${pair#*:}') — refusing to compare"
-              exit 1
-            fi
-          done
-          for pair in "want_ver:$want_ver" "got_ver:$got_ver"; do
-            if ! printf '%s' "${pair#*:}" | grep -qxE '[0-9]+\.[0-9]+\.[0-9]+'; then
-              echo "::error::${pair%%:*} is not a semver (got '${pair#*:}') — refusing to compare"
-              exit 1
-            fi
-          done
-
-          ok=1
-          row() {
-            mark=":x:"
-            if [ "$2" = "$3" ]; then mark=":white_check_mark:"; else ok=0; fi
-            printf '| `%s` | `%s` | `%s` | %s |\n' "$1" "${2:0:16}" "${3:0:16}" "$mark"
-          }
-          {
-            echo "## Canon lockstep"
-            echo ""
-            echo "| pin | canon.lock asserts | \`$DEED_NAME\` declares | |"
-            echo "|---|---|---|---|"
-            row version         "$want_ver"   "$got_ver"
-            row criteria-sha256 "$want_crit"  "$got_crit"
-            row gates-sha256    "$want_gates" "$got_gates"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          if [ "$ok" = "1" ]; then
-            echo ":white_check_mark: This template implements the canon at HEAD."
+          OUT="$RUNNER_TEMP/released.md"
+          rc=0
+          bash scripts/canon-pin-check.sh released "$DEED" "$LOCK" > "$OUT" || rc=$?
+          { echo "## Canon lockstep"; echo ""; grep -vE '^(PROPOSED_BY|LAGS_BEHIND)=' "$OUT" || true; echo ""; } >> "$GITHUB_STEP_SUMMARY"
+          cat "$OUT"
+          case "$rc" in
+            0) echo ":white_check_mark: This template implements the released canon." >> "$GITHUB_STEP_SUMMARY"; exit 0 ;;
+            1) echo "::error::canon lockstep broken — the template does not implement the canon at HEAD (adopt it, or name the canon PR with :proposed-by)"; exit 1 ;;
+            3) ;;
+            *) echo "::error::canon lockstep could not compare (malformed pin or lock)"; exit 1 ;;
+          esac
+          # Two-phase: the pin names an unreleased canon PR. Check that PR.
+          ref="$(sed -n 's/^PROPOSED_BY=//p' "$OUT")"
+          lags="$(sed -n 's/^LAGS_BEHIND=//p' "$OUT")"
+          num="${ref##*#}"
+          PR_JSON="$RUNNER_TEMP/pr.json"
+          if ! gh api "repos/${CANON_REPO}/pulls/${num}" > "$PR_JSON"; then
+            echo "::error::could not read ${CANON_REPO}#${num}, which this deed's :proposed-by names"
+            exit 1
+          fi
+          state="$(jq -r '.state' "$PR_JSON")"
+          [ "$(jq -r '.merged' "$PR_JSON")" = "true" ] && state="merged"
+          head="$(jq -r '.head.sha' "$PR_JSON")"
+          if ! printf '%s' "$head" | grep -qxE '[0-9a-f]{40}'; then
+            echo "::error::${CANON_REPO}#${num} has no readable head commit"
+            exit 1
+          fi
+          PLOCK="$RUNNER_TEMP/pending.lock"
+          if ! curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 --max-time 30 \
+              "https://raw.githubusercontent.com/${CANON_REPO}/${head}/canon.lock" -o "$PLOCK"; then
+            echo "::error::could not fetch canon.lock at ${CANON_REPO}@${head:0:7}"
+            exit 1
+          fi
+          POUT="$RUNNER_TEMP/pending.md"
+          prc=0
+          bash scripts/canon-pin-check.sh pending "$DEED" "$PLOCK" "$state" ${lags:+"$lags"} > "$POUT" || prc=$?
+          { echo "### Adopted ahead of release: ${ref} (${state}, head ${head:0:7})"; echo ""; cat "$POUT"; echo ""; } >> "$GITHUB_STEP_SUMMARY"
+          cat "$POUT"
+          if [ "$prc" = 0 ]; then
+            echo ":white_check_mark: This template adopts ${ref} ahead of its release (spine-adopts-then-canon-releases)." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          echo "::error::canon lockstep broken — the template does not implement the canon at HEAD"
+          echo "::error::canon lockstep broken — the pin follows ${ref}, which is ${state} or no longer matches"
           exit 1
 
   # ---------------------------------------------------------------------------
@@ -605,11 +557,14 @@ jobs:
           else
             VSDB_STATUS=":ballot_box_with_check:"
           fi
-          if [ -f "eclexiaiser.toml" ]; then
-            SCORE=$((SCORE + 1)); ECLEX_STATUS=":white_check_mark:"
-          else
-            ECLEX_STATUS=":ballot_box_with_check:"
-          fi
+          # Scored from the one shared check (scripts/check-eclexiaiser-manifest.sh): a valid manifest
+          # scores; a manifest the deed declares removed is not applicable (and out of the maximum),
+          # never a pass; anything else is a failure.
+          case "$(bash scripts/check-eclexiaiser-manifest.sh --status . 2>/dev/null)" in
+            valid)            SCORE=$((SCORE + 1)); ECLEX_STATUS=":white_check_mark:" ;;
+            declared-removed) MAX=$((MAX - 1)); ECLEX_STATUS=":ballot_box_with_check: not applicable (declared removed)" ;;
+            *)                ECLEX_STATUS=":x:" ;;
+          esac
           cat <<EOF >> "$GITHUB_STEP_SUMMARY"
           ## Dogfooding Scorecard
 
@@ -638,20 +593,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: metadatastician/standards
-          ref: e064539116c2dcfdf282a4749dbd58c69961c7e6
+          ref: f0b3cd4c464d33e1584f8528c17bce104555e256
           path: _standards
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: hyperpolymath/hypatia
-          ref: be98f74ce93df200752f3798efa1305bfa3e0e10
+          # Pinned to a Hypatia commit that contains hypatia#1062 (the PinSites miscompile
+          # fix, merged as 37b8d01). The earlier pin be98f74 lacks it.
+          ref: 6693f9aed8e4383f78a3d01b600b32663bf7a45c
           path: _hypatia
           persist-credentials: false
-      - name: Setup Elixir 1.19.4 / OTP 28.3 for Hypatia oracle
+      # OTP 28.x (28.1 to 28.5.0.8) crashes this step with SIGSEGV in
+      # sweep_off_heap, called from the JIT's bs_init_bits, on trees whose
+      # workflow content trips it (rsr-template-repo#333). OTP 27.3.4.19 miscompiles
+      # Hypatia too; 27.3.4.21 disables the compiler pass at fault (OTP-20589,
+      # CVE-2026-133560). Do not go below 27.3.4.21, or move to 28.x until a
+      # pinned 28.x build scores the #333 trees (af8665c, a55669e, 6ad5378)
+      # with no crash.
+      - name: Setup Elixir 1.19.4 / OTP 27.3.4.21 for Hypatia oracle
         uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           elixir-version: '1.19.4'
-          otp-version: '28.3'
+          otp-version: '27.3.4.21'
       - name: Cache Hypatia Mix deps and build
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -660,7 +624,7 @@ jobs:
             _hypatia/_build
             ~/.hex
             ~/.mix
-          key: hypatia-oracle-${{ runner.os }}-otp28-elx1194-be98f74ce93df200752f3798efa1305bfa3e0e10
+          key: hypatia-oracle-${{ runner.os }}-otp27.3.4.21-elx1194-6693f9aed8e4383f78a3d01b600b32663bf7a45c
       - name: Compile the oracle
         working-directory: _hypatia
         run: mix local.hex --force && mix local.rebar --force && mix deps.get && mix compile

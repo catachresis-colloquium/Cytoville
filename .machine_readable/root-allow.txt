@@ -25,17 +25,17 @@
 # template-only material removed at mint, or a module gated on a capability
 # the repo does not declare (see standards' template-capability-gates.toml).
 # Do NOT mark something optional merely to silence a failure.
+#
+# This file is the BASELINE only. scripts/check-root-shape.sh also admits every
+# root-level module that template-capability-gates.toml (vendored beside this
+# file) gates on a capability the repo profile declares, so a declared-rust repo
+# needs no Cargo.toml line here. Add a line only for what no gate row covers.
 
 # ─── Baseline: every RSR repo has these ──────────────────────────────────────
 README.adoc
-LICENSE.adoc               # the licence (MPL-2.0); renamed from LICENSE to the estate AsciiDoc format 2026-10-26
-?LICENSE                   # forge-facing copy of LICENSES/MPL-2.0.txt. Optional, not required:
-                           #   GitHub (and most forges) only detect LICENSE / LICENSE.md /
-                           #   LICENSE.txt to show the licence on the repo page, and readers
-                           #   follow that name. LICENSE.adoc above stays authoritative; this
-                           #   is a byte-identical copy of the REUSE text, not a second licence.
-                           #   Added 2026-10-30 — without it license-present failed and every
-                           #   minted repo's link:LICENSE[LICENSE] was a dead link.
+EXPLAINME.adoc              # engineering guide, published at the repository root
+LICENSE                    # the single canonical licence file (cytoville: AGPL-3.0-or-later, see README.adoc); GitHub licence detection reads only this name, and a second licence file would drift
+LICENSE.adoc               # cytoville keeps its MPL-2.0 AsciiDoc licence text: licence-bearing files change only by the owner's hand (CLAUDE.md doctrine 6); the template deleted it in rsr-template-repo#571
 LICENSES/                  # REUSE licence texts, dual-licence model (code MPL-2.0 / docs CC-BY-SA-4.0)
 CHANGELOG.adoc             # AsciiDoc is the estate-standard documentation format
 CITATION.cff               # citation metadata; GitHub reads it from the root of the default branch only
@@ -55,8 +55,10 @@ coordination.k9.ncl        # repo-local session binding (template-mandated)
 .cicd-hygiene-allow        # code-hygiene gate allowlist; template scaffolds are seams, not debt
 .gitmessage             # git commit template; wired by .github/hooks/install.sh (git config commit.template)
 .mailmap                   # git reads .mailmap from the worktree root only
+.shellcheckrc              # one declared shellcheck config for the whole repo (external-sources, SCRIPTDIR); shellcheck reads it only from the script's directory or a parent
 mise.toml                  # the toolchain: every tool at "latest" (PROVISIONING-STANDARD §4)
 mise.lock                  # makes "latest" concrete: version + per-platform checksum; mise reads it beside mise.toml
+.proven.toml               # the proven umbrella gate reads its manifest (schema proven/manifest/v1) from the repo root only: categories, N/A reasons, bench targets
 .hypatia-ignore            # the Hypatia scanner reads it from the repo root
 ?.coderabbit.yaml          # CodeRabbit reads its config from the root only; pins Docstring Coverage to mode: warning (estate decision, not a vendor default). Optional: only the template and the repos whose rulesets require the CodeRabbit context carry it
 .clinerules                # AI editor rules. Cline reads them from the project ROOT, so the copies formerly under .machine_readable/ai/ were inert (.cursorrules and .windsurfrules were retired 2026-10-26)
@@ -65,12 +67,12 @@ mise.lock                  # makes "latest" concrete: version + per-platform che
 # ─── Directories ─────────────────────────────────────────────────────────────
 .git/
 .github/                 # community health + workflows (GitHub reads this path and no other) + versioned git hooks (.github/hooks/, wired via core.hooksPath)
-.gitbot-fleet/           # fleet enrolment manifest + report-backs/ (empty in git; filled per run by the fork-governance fleet job). Read by the Hypatia verdict grid at this path and no other
+.gitbot-fleet/           # fleet enrolment manifest, read by the Hypatia verdict grid at this path and no other. report-backs/ stays empty in git: the grid reads envelopes only from the run's fleet-report-backs artifact, never from the checkout
 www/                       # site-operations bundle; canonical .well-known/ lives at www/.well-known/ (issue #53)
 .machine_readable/          # manifests, contractiles, policies. Renamed back from machine-readable/ 2026-09-17 by owner ruling, for one canonical spelling estate-wide (census at the 2026-08 divergence: 48 dotted vs 9 hyphenated — the majority was already dotted). See docs/governance/TEMPLATE-LINEAGE-AUDIT.adoc
 docs/                      # human documentation
 build/                     # build orchestration: just/ phase modules, container/, docs-seed/, templates/, guix.scm (canon 1.2.1 guix-primary template_ref = "build/")
-ci/                        # .gitlab-ci.yml + .pre-commit-config.yaml; ci/README.adoc records the out-of-band GitLab project setting these require
+ci/                        # .gitlab-ci.yml; ci/README.adoc records the out-of-band GitLab project setting it requires, and the hook-to-check map of the retired pre-commit config
 scripts/                   # repo helper scripts
 session/                   # dispatch.sh, custom-checks.k9.ncl, local-hooks.sh
 tests/
@@ -106,3 +108,10 @@ server/                   # Elixir authoritative multiplayer supervision
 coordination.k9           # Current standards coordination grammar 1.2.0
 .gitmodules               # Pins the native Evil Weevil dependency
 why3find.json             # Creusot resolves proof configuration at Cargo workspace root
+?mix.exs                   # elixir: Mix reads the project file from the root only, and build/just/provision.just runs mix at the root
+?mix.lock                  # elixir: Mix writes the dependency lock beside mix.exs
+?.formatter.exs            # elixir: `mix format` reads its config from the project root
+?priv/                     # elixir/OTP: an application's priv dir is fixed at the project root (Application.app_dir/2)
+?Cargo.toml                # rust-cli archetype: Cargo reads the package manifest from the package root only; the overlay mints it from Cargo.toml.in
+?Cargo.lock                # rust-cli archetype: `just repo-init` generates it (cargo generate-lockfile) because the minted CI builds with --locked
+?.uuid-v8-exempt        # scripts/check-uuid-v8.sh reads this exact root path: the negative-control tests that hold #u5 on purpose (owner-approved 2026-11-14)

@@ -3,26 +3,18 @@
 # SonarQube Cloud (SonarCloud) static analysis. Analysis scope + exclusions live
 # in sonar-project.properties. Requires the SONAR_TOKEN repository secret
 # (Settings -> Secrets and variables -> Actions) and a SonarCloud project:
-# https://sonarcloud.io/project/overview?id=hyperpolymath_cytoville
+# https://sonarcloud.io/project/overview?id=<owner>_<repo>
 # Mirrors the boj-server arrangement.
 #
-# WHY THE TOKEN GUARD (added 2026-07-28)
-# --------------------------------------
-# This repo has NO Actions secrets configured at all, so `secrets.SONAR_TOKEN`
-# expanded to the empty string and the scanner failed every run with
-# "Not authorized or project not found" -- a permanent red that blocked merges
-# through the ruleset's code_quality rule. It was never a code-quality signal:
-# the scan never ran.
-#
-# SonarCloud's AUTOMATIC analysis is separately enabled here and does report
-# (check name "SonarCloud Code Analysis"), so no coverage is lost by skipping.
-#
-# The guard makes the state honest rather than red: with no token the job
-# reports that it is unconfigured and exits 0; the moment a SONAR_TOKEN secret
-# is added it runs for real, with no further edit needed. Deleting the workflow
-# would have discarded a correct configuration over a missing secret.
+# The optional CI scanner and the SonarCloud GitHub App report separately.
+# A skipped scanner produces no analysis receipt. For the hosted result,
+# inspect the App check on the requested SHA and its linked project key.
+# Issue #420 tracks the difference between the scanner key and the active
+# App project, including continuity of the original project's history.
 name: SonarQube
 on:
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main, master]
   pull_request:
@@ -38,13 +30,17 @@ jobs:
     name: SonarQube
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # Secrets cannot be referenced from a job-level `if:`, so the presence test
-    # is carried through an env var set at job scope and read in a first step.
-    env:
-      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
     steps:
       - name: Report configuration state
         id: cfg
+        # A job-level `if:` cannot read a secret. This step reads the token
+        # and gives the result to the steps after it. The token is in the
+        # environment of this step and of the scan step only.
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        # The script of this step is Bash. `shell: bash` says so in the step:
+        # a default shell or a runner with a different shell cannot change it.
+        shell: bash
         run: |
           if [ -z "${SONAR_TOKEN}" ]; then
             echo "configured=false" >> "$GITHUB_OUTPUT"

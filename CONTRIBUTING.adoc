@@ -50,8 +50,7 @@ typed.
 . Check if it is already fixed in `main`.
 . Determine which perimeter the bug affects.
 
-*When reporting*, use the
-link:.github/ISSUE_TEMPLATE/bug_report.md[bug report template] and include:
+*When reporting*, choose *Bug report* under Issues, New issue, and include:
 
 * Clear, descriptive title
 * Environment details (OS, versions, toolchain)
@@ -67,9 +66,8 @@ link:.github/ISSUE_TEMPLATE/bug_report.md[bug report template] and include:
 . Search existing issues and discussions.
 . Consider which perimeter the feature belongs to.
 
-*When suggesting*, use the
-link:.github/ISSUE_TEMPLATE/feature_request.md[feature request template]
-and include:
+*When suggesting*, choose *Feature request* under Issues, New issue, or
+open a thread in the Ideas category of Discussions, and include:
 
 * Problem statement (what pain point does this solve?)
 * Proposed solution
@@ -116,11 +114,14 @@ We follow https://www.conventionalcommits.org/[Conventional Commits]:
 
 Every commit that reaches the default branch must be signed; a ruleset refuses
 unsigned pushes. Estate policy:
-https://github.com/hyperpolymath/standards/blob/main/docs/SIGNING-POLICY.adoc[SIGNING-POLICY].
+https://github.com/metadatastician/standards/blob/main/docs/SIGNING-POLICY.adoc[SIGNING-POLICY].
 
-* **People and interactive agents** sign with an SSH key registered on GitHub
+* **People, and agents on a person's own machine,** sign with an SSH key registered on GitHub
   as a *signing* key (`gpg.format=ssh`, `user.signingkey=<key>.pub`,
   `commit.gpgsign=true`). The committer email must be verified on that account.
+* **AI services in the cloud** use their own signing, and GitHub must show each
+  commit as Verified. They hold no owner key (`STANDING-RULES.adoc` SR-011 in
+  `metadatastician/standards`).
 * **Apps, bots and workflows** never `git push` local commits. They write
   through the API (`createCommitOnBranch` or the estate `signed-push` action)
   so that GitHub signs each commit.
@@ -132,8 +133,8 @@ https://github.com/hyperpolymath/standards/blob/main/docs/SIGNING-POLICY.adoc[SI
 == Cross-references
 
 This root document exists because the estate docs gate
-(`hyperpolymath/standards` `scripts/check-docs-presence.sh`) requires
+(`metadatastician/standards` `scripts/check-docs-presence.sh`) requires
 `CONTRIBUTING.md`, `CONTRIBUTING.adoc`, or `3-practice/CONTRIBUTING.adoc`
 at the repository root. The legacy copy at
-link:.github/CONTRIBUTING.md[.github/CONTRIBUTING.md] predates that gate;
+`.github/CONTRIBUTING.md` predates that gate and has been removed;
 this document supersedes it.
