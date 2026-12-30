@@ -304,17 +304,18 @@ console.log("PASS: new proof instructions require needs, verification, rechecks 
 const field = (key) => execFileSync("bash", [resolve(root, "scripts/deed-field.sh"),
   resolve(root, "cytoville_chora.deed"), "canon", key], { encoding: "utf8" }).trim();
 assert.deepEqual([field("version"), field("criteria-sha256"), field("gates-sha256")], [
-  "2.2.0",
+  "2.2.1",
   "6a5aa8857bd0d0d58ef48827938ca17c251b6b854dacf59d306388d61694d82a",
-  "96caff54084c3b2de640f39946a2544970f2e45c437659df071d44752129daf8",
-], "canon 2.2.0 retains the criteria and adopts corrected gate-table identity");
+  "54610111427ff2a2bffc7eba15da7dd1fa770a0fcf57ff43b23704170c1d8b1e",
+], "canon 2.2.1 keeps the criteria identity and adopts the gate table 0.4.1 identity");
 // Provenance records the mint that check-mint-drift.sh replays, so it moves
 // only with a replay-merge to a new template pin (2026-12-28: acdc0eb ->
-// 0b45f4c, canon 2.1.4 -> 2.2.0), never with a canon adoption alone. Bind it
+// 0b45f4c, canon 2.1.4 -> 2.2.0; 2026-12-30: 0b45f4c -> 0c8c40c, canon 2.2.0 ->
+// 2.2.1), never with a canon adoption alone. Bind it
 // to the replayed pin so that an adoption edit cannot move it on its own.
 const deedField = (clause, key) => execFileSync("bash", [resolve(root, "scripts/deed-field.sh"),
   resolve(root, "cytoville_chora.deed"), clause, key], { encoding: "utf8" }).trim();
-assert.equal(deedField("provenance", "canon-version"), "2.2.0",
+assert.equal(deedField("provenance", "canon-version"), "2.2.1",
   "mint provenance records the canon of the replayed mint");
 assert.equal(deedField("provenance", "template-commit"), deedField("variant", "parent-pin"),
   "mint provenance must name the template pin the drift check replays");

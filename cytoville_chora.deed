@@ -34,9 +34,9 @@
   ; scripts/canon-pin-check.sh then checks the pin against that PR's head
   ; while it is open; once it merges the field is spent and can be dropped.
   (canon
-    :version "2.2.0"
+    :version "2.2.1"
     :criteria-sha256 "6a5aa8857bd0d0d58ef48827938ca17c251b6b854dacf59d306388d61694d82a"
-    :gates-sha256 "96caff54084c3b2de640f39946a2544970f2e45c437659df071d44752129daf8"
+    :gates-sha256 "54610111427ff2a2bffc7eba15da7dd1fa770a0fcf57ff43b23704170c1d8b1e"
     :lockstep-since "2026-09-17"
     ; A canon change this repo cannot satisfy is a change made in the WRONG
     ; ORDER, not a rejected change: land the spine's adoption first, then the
@@ -1153,11 +1153,12 @@
   (variant
     :project "cytoville"
     :schema-version "0.1.0"
-    :last-updated "2026-12-28"
+    :last-updated "2026-12-30"
     :parent "hyperpolymath/rsr-template-repo"
     ; template tip this repo replays to: the 2026-11-06 mint pinned
-    ; acdc0ebd1d69; the replay-merge of 2026-12-28 moved it here
-    :parent-pin "0b45f4cf790b884ab56cfbef85e93005ebda55b5"
+    ; acdc0ebd1d69; the replay-merge of 2026-12-28 moved it to 0b45f4cf790b
+    ; and scripts/upgrade-mint.sh of 2026-12-30 moved it here
+    :parent-pin "0c8c40c81afc6ae17fac9bb48ba7496daa62e10a"
     :role "minted-repo"
     :stack "unspecified"
     :direction "generated-from-core"
@@ -1177,21 +1178,18 @@
     ;     scan / gitleaks, rust-secrets and shell-secrets contexts report on
     ;     merge-queue commits; the three scanners stay inline jobs whose names
     ;     are the contexts.
-    ;   scripts/check-identity-matches-repo.sh and its test    GitHub names
-    ;     are case-insensitive: a case-only difference between the forge and
-    ;     the deed is not a finding (the repo is now Cytoville on GitHub);
-    ;     upstream as hyperpolymath/rsr-template-repo#599, merged as
-    ;     73553f8 (2026-12-29), text identical here; drop this entry when
-    ;     the template pin moves past 73553f8.
     ;   scripts/validate-template.sh    typechecks a root abi.ipkg (the
     ;     layout canon 2.1.5 asks for, which Cytoville adopted) before
     ;     src/interface/abi.ipkg.
-    ;   tests/workflows/workflow_gap_fixes_test.sh    section 4 checks the
-    ;     fmt and clippy rule, not the template's exact spelling: Cytoville
-    ;     needs clippy --workspace (default-members omit cytoville-bevy);
-    ;     upstream as hyperpolymath/rsr-template-repo#602, merged as
-    ;     1fa2854 (2026-12-30), text identical here (it includes #610,
-    ;     b55f322); drop this entry when the template pin moves past 1fa2854.
+    ;   tests/workflows/gate_files_mint_neutral_test.sh    part 3 (every
+    ;     workflow file mint-neutral, template 0c8c40c via fda5d0f) runs only
+    ;     in the template tree (scripts/is-template-tree.sh): it is first
+    ;     generation only, and Cytoville's own workflows name it
+    ;     (creusot-budget.yml, e2e.yml, rust-ci.yml), so outside the template
+    ;     it fails on correct files.
+    ; Dropped 2026-12-30, when the pin moved to 0c8c40c and upstream carried
+    ; them: scripts/check-identity-matches-repo.sh and its test (#599,
+    ; 73553f8) and tests/workflows/workflow_gap_fixes_test.sh (#602, 1fa2854).
     (normalise :rules "action-pins self-name")
     ; Files a minted repo owns from birth are (paths :diverged …). New
     ; entries are derived by scripts/check-mint-drift.sh --emit-paths from a
@@ -1305,10 +1303,8 @@
         ".github/workflows/estate-rules.yml"
         ".github/workflows/hypatia-scan.yml"
         ".github/workflows/secret-scanner.yml"
-        "scripts/check-identity-matches-repo.sh"
         "scripts/validate-template.sh"
-        "tests/workflows/check_identity_matches_repo_test.sh"
-        "tests/workflows/workflow_gap_fixes_test.sh")))
+        "tests/workflows/gate_files_mint_neutral_test.sh")))
   ; provenance — what this repo was minted FROM. Written once, at mint,
   ; by build/just/repo-init.just. Tools that want "what is this repo" read
   ; the rest of the deed; tools that want "where did it come from" read this.
@@ -1316,8 +1312,8 @@
     :minted-at "2026-11-06"
     :template-repo "hyperpolymath/rsr-template-repo"
     :template-branch "main"
-    :template-commit "0b45f4cf790b884ab56cfbef85e93005ebda55b5"
-    :template-tree "0b70afe51b71c1e5b6c5d74a9e2eb2ab8b7bc69a"
+    :template-commit "0c8c40c81afc6ae17fac9bb48ba7496daa62e10a"
+    :template-tree "d8414ee2f9677ce927d9959abf780787f63da078"
     ; Contract: branches this repo is EXPECTED to carry beyond the default.
     ; Empty means default-only. A mint must never inherit template work
     ; branches (coderabbit/, chore/, bot-task or stale branches) — that is
@@ -1325,7 +1321,7 @@
     ; with no common ancestor (#203). Enforced by
     ; scripts/check-template-conformance.sh.
     :extra-branches ()
-    :canon-version "2.2.0"
+    :canon-version "2.2.1"
     :criteria-sha256 "6a5aa8857bd0d0d58ef48827938ca17c251b6b854dacf59d306388d61694d82a"
     :gates-sha256 "96caff54084c3b2de640f39946a2544970f2e45c437659df071d44752129daf8"
     :archetype ""
