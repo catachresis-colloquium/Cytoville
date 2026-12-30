@@ -1189,7 +1189,9 @@
     ;   tests/workflows/workflow_gap_fixes_test.sh    section 4 checks the
     ;     fmt and clippy rule, not the template's exact spelling: Cytoville
     ;     needs clippy --workspace (default-members omit cytoville-bevy);
-    ;     upstream as hyperpolymath/rsr-template-repo#602.
+    ;     upstream as hyperpolymath/rsr-template-repo#602, merged as
+    ;     1fa2854 (2026-12-30), text identical here (it includes #610,
+    ;     b55f322); drop this entry when the template pin moves past 1fa2854.
     (normalise :rules "action-pins self-name")
     ; Files a minted repo owns from birth are (paths :diverged …). New
     ; entries are derived by scripts/check-mint-drift.sh --emit-paths from a
