@@ -23,6 +23,24 @@ exercised the winning route with a save and reload in cycle 3. The test
 uses legal game commands, the native rival and built-in content. It does
 not operate the Windows desktop.
 
+== Complete graphical victory and timing receipt
+
+The final X11 session starts a fresh Euglena game on Gentle with the native
+rival set to Casual and seed 7. It uses window input to work, build a vacuole,
+eat, go home and answer encounters. On cycle 3 it leaves home, restores a
+checkpoint from before that move and compares a fresh F5 serialization with
+the saved runtime. Victory requires seat zero, all four objectives and native
+rival activity. No game state is manufactured or patched.
+
+The session exits on the application's timer and must return success. The
+artifact includes `22-euglena-guide.png`, `23-victory.png`, `victory.json` and
+`victory-profile.json`. All timings are milliseconds on a hosted Linux debug
+build. Submission measures queuing the local request. Completion wait includes
+the worker and the delay until the UI polls it. Frame intervals include waits
+and presentation. These are separate samples and must not be summed to infer
+input-to-display latency. Native Windows performance still requires a local
+hardware session.
+
 == Executed boundary
 
 `scripts/cytoville-graphical-acceptance.sh` passed locally against the actual
