@@ -144,6 +144,96 @@ fn real_kernel_replays_and_save_resume_preserves_memory_and_trace() {
     a.trace.validate().unwrap();
 }
 #[test]
+fn fresh_daughter_can_be_won_after_resuming_a_save() {
+    let mut runtime = Runtime::new(
+        Content::builtin(),
+        "euglena",
+        "fresh-daughter",
+        "gentle",
+        7,
+        false,
+    )
+    .unwrap();
+    runtime
+        .configure_rival(RivalSettings {
+            capability: 0,
+            ..Default::default()
+        })
+        .unwrap();
+
+    let dispatch = |runtime: &mut Runtime, command| {
+        if runtime.game.status == "playing" {
+            runtime.dispatch(0, &command).unwrap_or_else(|error| {
+                panic!("Cycle {}: {command:?} failed: {error}", runtime.game.turn);
+            });
+        }
+    };
+    let travel = |runtime: &mut Runtime, location: &str| {
+        dispatch(
+            runtime,
+            Command::Travel {
+                location: location.into(),
+            },
+        );
+    };
+    let act = |runtime: &mut Runtime, id: &str| {
+        dispatch(runtime, Command::Act { id: id.into() });
+    };
+    let play_cycle = |runtime: &mut Runtime| {
+        clear_event(runtime);
+        let first_cycle = runtime.game.turn == 1;
+        if first_cycle {
+            act(runtime, "home:pheno:photo");
+        }
+        travel(runtime, "solar");
+        act(runtime, "work:solar");
+        act(runtime, "work:solar");
+        act(runtime, "light:solar");
+        if first_cycle {
+            travel(runtime, "boutique");
+            act(runtime, "synth:vacuole");
+        }
+        travel(runtime, "diner");
+        if cytoville_core::actions::list(&runtime.content, &runtime.game, 0, "diner")
+            .iter()
+            .any(|action| action.id == "eat:broth" && action.enabled())
+        {
+            act(runtime, "eat:broth");
+        }
+        travel(runtime, "home");
+        dispatch(runtime, Command::EndTurn);
+    };
+
+    play_cycle(&mut runtime);
+    play_cycle(&mut runtime);
+    assert_eq!(runtime.game.turn, 3);
+    assert_eq!(runtime.game.status, "playing");
+    assert!(runtime.ai_tick > 0);
+    let saved = serde_json::to_vec(&runtime).unwrap();
+    let mut resumed: Runtime = serde_json::from_slice(&saved).unwrap();
+    resumed.validate().unwrap();
+
+    for _ in 0..resumed.content.scenarios["fresh-daughter"].turn_limit {
+        if resumed.game.status != "playing" {
+            break;
+        }
+        play_cycle(&mut resumed);
+    }
+    assert_eq!(
+        resumed.game.winner,
+        Some(0),
+        "Cycle {} ended with {}. Player checklist: {:?}. Recent report: {:?}",
+        resumed.game.turn,
+        resumed.game.status,
+        resumed.game.actors[0].done,
+        resumed.game.report
+    );
+    assert_eq!(resumed.game.status, "won");
+    assert!(resumed.ai_tick > runtime.ai_tick);
+    resumed.validate().unwrap();
+}
+
+#[test]
 fn all_specimens_and_scenarios_finish_without_invalid_state() {
     for sp in Content::builtin().specimen_order {
         for sc in Content::builtin().scenario_order {

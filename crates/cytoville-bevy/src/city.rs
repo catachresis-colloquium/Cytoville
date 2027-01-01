@@ -613,10 +613,40 @@ impl Canvas {
         if x0 > x1 || y0 > y1 {
             return;
         }
+        let edge = radius.min_element();
+        // Fully opaque interiors have no blending dependency on previous stamps.
+        // Leave a small margin at both boundaries for the exact antialiasing rule.
+        let solid = !ring && color[3] == 255 && edge >= 3.;
+        let inner = 1. - 0.51 / edge;
+        let outer = 1. + 0.51 / edge;
         for y in y0..=y1 {
-            for x in x0..=x1 {
-                let distance = ((Vec2::new(x as f32, y as f32) - at) / radius).length();
-                let edge = radius.min_element();
+            let dy = (y as f32 - at.y) / radius.y;
+            let mut left = x0;
+            let mut right = x1;
+            let mut start = x0;
+            let mut end = x0;
+            if solid {
+                if dy.abs() >= outer {
+                    continue;
+                }
+                let extent = (outer * outer - dy * dy).sqrt() * radius.x;
+                left = left.max((at.x - extent).floor() as i32);
+                right = right.min((at.x + extent).ceil() as i32);
+                if left > right {
+                    continue;
+                }
+                let span = (inner * inner - dy * dy).max(0.).sqrt() * radius.x;
+                start = ((at.x - span).ceil() as i32).clamp(left, right + 1);
+                end = ((at.x + span).floor() as i32).clamp(start, right + 1);
+                if start < end {
+                    let row = y as usize * W;
+                    let strip = &mut self.0[(row + start as usize) * 4..(row + end as usize) * 4];
+                    strip.as_chunks_mut::<4>().0.fill(color);
+                }
+            }
+            for x in (left..start).chain(end..=right) {
+                let dx = (x as f32 - at.x) / radius.x;
+                let distance = (dx * dx + dy * dy).sqrt();
                 let alpha = if ring {
                     (2. - (distance - 1.).abs() * edge).clamp(0., 1.)
                 } else {
@@ -1534,6 +1564,40 @@ mod tests {
         assert!(replanned, "active journey did not replan on art change");
         let moved_down = next.y < mid.y;
         assert!(moved_down, "journey stayed on old path: {mid} -> {next}");
+    }
+
+    #[test]
+    fn scanline_ellipses_preserve_the_reference_pixels() {
+        let mut reference = Canvas(vec![37; W * H * 4]);
+        let mut fast = Canvas(reference.0.clone());
+        for (at, radius, alpha, ring) in [
+            (Vec2::new(70.3, 44.5), Vec2::new(65.8, 32.9), 255, false),
+            (Vec2::new(-7.4, 10.), Vec2::new(19., 3.), 255, false),
+            (Vec2::new(54.4, 18.), Vec2::new(4., 17.3), 255, false),
+            (Vec2::new(10., 7.), Vec2::splat(5.), 255, true),
+            (Vec2::new(22., 9.), Vec2::new(1.6, 0.8), 210, false),
+        ] {
+            let color = [64, 150, 140, alpha];
+            fast.ellipse(at, radius, color, ring);
+            for y in 0..84 {
+                for x in 0..145 {
+                    let distance = ((Vec2::new(x as f32, y as f32) - at) / radius).length();
+                    let edge = radius.min_element();
+                    let coverage = if ring {
+                        2. - (distance - 1.).abs() * edge
+                    } else {
+                        (1. - distance) * edge + 0.5
+                    };
+                    if coverage > 0. {
+                        reference.pixel(x, y, color, coverage);
+                    }
+                }
+            }
+            assert!(
+                fast.0 == reference.0,
+                "pixel mismatch at {at:?}, radii {radius:?}"
+            );
+        }
     }
 
     #[test]
