@@ -10,6 +10,19 @@ another cycle, replay with Enter, verify that the previous checkpoint
 survives and visit the university in cycle one with the original specimen.
 These are acceptance criteria. The historical receipts below predate them.
 
+https://github.com/catachresis-colloquium/Cytoville/actions/runs/53211498153[Run 53211498153]
+passed on the settings fixture repair at `801fbc918e9e9c1d5eee4b76ea2feaf4f54a1727`.
+The captured game ended in a rival victory in cycle 7. The next run started
+on cycle 1 and reached the university. The 1280×720 capture also exposed
+horizontal drift between the automatically fitted city and the clickable
+districts. The follow-up test checks both blue university pixels and a
+successful click within the compact target.
+
+https://github.com/catachresis-colloquium/Cytoville/actions/runs/53212153306/job/164783293592[Windows runtime job 164783293592]
+exercised the winning route with a save and reload in cycle 3. The test
+uses legal game commands, the native rival and built-in content. It does
+not operate the Windows desktop.
+
 == Executed boundary
 
 `scripts/cytoville-graphical-acceptance.sh` passed locally against the actual

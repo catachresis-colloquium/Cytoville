@@ -287,6 +287,17 @@ mv "$scratch/configured.json" "$scratch/configured-before-layout.json"
 key F5
 wait_for 'viewport navigation state saved from memory' test -s "$scratch/configured.json"
 [[ "$(jq -c . "$scratch/configured.json")" == "$before" ]] || { echo 'FAIL: viewport navigation changed saved game'; exit 1; }
+# The default university is blue. At 720p, automatic aspect fitting used to draw
+# it about 75 pixels to the right of its target. Require both paint and input.
+icon_blue=$("$image_tool" "$out/16-compact-game.png" -crop 64x30+90+235 +repage -channel B -separate -format '%[fx:maxima>0.75]' info:)
+[[ "$icon_blue" == 1 ]] || { echo 'FAIL: university artwork missed its compact hit target'; exit 1; }
+key Escape
+key 1
+wait_for 'compact encounter response' jq -e '.game.pendingEvent == null' "$scratch/configured.json"
+click 123 227
+wait_for 'compact university illustration accepts a click' jq -e \
+  '.game.actors[0].location == "university"' "$scratch/configured.json"
+shot 21-compact-university
 stop_game
 printf '%s\n' 'PASS: real Bevy input, offline save/reload, guide, loss and replay, native rival, loopback TLS command and resume, all settings tabs, presentation persistence and configured baseline rival.' \
   'Scope: 1440x960 X11 journey plus 1280x720 layout screenshots; not a frame-rate, art-quality or accessibility certification.' | tee "$out/receipt.txt"

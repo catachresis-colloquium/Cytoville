@@ -198,9 +198,13 @@ assert.deepEqual([field("version"), field("criteria-sha256"), field("gates-sha25
   "1da09910551dd6499234895734a80fbe0a26202d3d2fa3a10186cd5eacc88ae5",
   "54610111427ff2a2bffc7eba15da7dd1fa770a0fcf57ff43b23704170c1d8b1e",
 ], "canon 2.2.2 adopts the draft criteria and corrected gate table");
-assert.equal(execFileSync("bash", [resolve(root, "scripts/deed-field.sh"),
-  resolve(root, "cytoville_chora.deed"), "provenance", "canon-version"],
-  { encoding: "utf8" }).trim(), "2.1.4", "mint provenance must not follow adoption");
+const mintField = (key) => execFileSync("bash", [resolve(root, "scripts/deed-field.sh"),
+  resolve(root, "cytoville_chora.deed"), "provenance", key], { encoding: "utf8" }).trim();
+assert.deepEqual(["canon-version", "criteria-sha256", "gates-sha256"].map(mintField), [
+  "2.1.4",
+  "6a5aa8857bd0d0d58ef48827938ca17c251b6b854dacf59d306388d61694d82a",
+  "2f31f46d4753432e0aa8c9c28f339e18e062c98dc6e6ef4ecbb76993cf37638b",
+], "mint provenance must not follow adoption");
 console.log("PASS: draft canon identity and original mint provenance are distinct");
 
 // A skipped or failed reusable acceptance job must never turn the established
