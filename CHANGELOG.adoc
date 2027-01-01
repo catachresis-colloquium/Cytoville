@@ -8,6 +8,17 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Cytoville 0.2.0-alpha.1
+
+* Open the field guide with F1 for objective hints, controls and cycle notes.
+  Use map shortcuts and numbered choices to play without a mouse.
+* Compare both cells at the end of a game. Replay keeps the solo setup and
+  preserves the last checkpoint until the next action or explicit save.
+* Share the saved snapshot with the worker, shorten trips across the map
+  and avoid repeated marker resets with reduced motion enabled.
+* Restore the settings test fixture for the shared checkpoint and field guide.
+  Rebuild the pinned Hypatia scanner with OTP 28.5.0.11.
+
 ==== Added
 
 * **Chain minting: a minted repo can be minted again.** "Use this template"

@@ -4,7 +4,7 @@
 # PR #244 configuration regressions: the retired runtime policy must not ship,
 # and governance must run for pull requests targeting any branch with a locked
 # checkout of metadatastician/standards at a full 40-hex SHA.
-# Includes the proof-policy mapping and the released canon 2.2.0 identity.
+# Includes the proof-policy mapping and the draft canon 2.2.2 identity.
 # These are configuration checks, not proof compiler runs or release evidence.
 # Usage: bash tests/workflows/governance_policy_test.sh
 # Requires Bun; reads local policy documents, YAML and deed fields only.
@@ -190,18 +190,18 @@ console.log("PASS: new proof instructions require needs, verification, rechecks 
 
 // Keep the independently specified canon tuple together: a version-only
 // bump or retaining the previous gates hash would misidentify the canon.
-// The upstream release identifies the canon independently of game releases.
+// The upstream lock identifies the canon independently of game releases.
 const field = (key) => execFileSync("bash", [resolve(root, "scripts/deed-field.sh"),
   resolve(root, "cytoville_chora.deed"), "canon", key], { encoding: "utf8" }).trim();
 assert.deepEqual([field("version"), field("criteria-sha256"), field("gates-sha256")], [
-  "2.2.0",
-  "6a5aa8857bd0d0d58ef48827938ca17c251b6b854dacf59d306388d61694d82a",
-  "96caff54084c3b2de640f39946a2544970f2e45c437659df071d44752129daf8",
-], "canon 2.2.0 retains the criteria and adopts corrected gate-table identity");
+  "2.2.2",
+  "1da09910551dd6499234895734a80fbe0a26202d3d2fa3a10186cd5eacc88ae5",
+  "54610111427ff2a2bffc7eba15da7dd1fa770a0fcf57ff43b23704170c1d8b1e",
+], "canon 2.2.2 adopts the draft criteria and corrected gate table");
 assert.equal(execFileSync("bash", [resolve(root, "scripts/deed-field.sh"),
   resolve(root, "cytoville_chora.deed"), "provenance", "canon-version"],
   { encoding: "utf8" }).trim(), "2.1.4", "mint provenance must not follow adoption");
-console.log("PASS: released canon identity and original mint provenance are distinct");
+console.log("PASS: draft canon identity and original mint provenance are distinct");
 
 // A skipped or failed reusable acceptance job must never turn the established
 // required Rust check green. Exercise its actual shell verdict for every result.
