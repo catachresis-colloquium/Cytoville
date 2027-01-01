@@ -59,6 +59,20 @@ At the end of a solo game, compare the two cells and press Enter to try the
 same challenge again. You can still recover the previous ending with F9 until
 you take an action or save. Choose another life returns to specimen selection.
 
+=== A first win with Euglena
+
+Try Fresh Daughter on Gentle with the native rival set to Casual. This route
+is tested with seed 7. Weather, encounters and your ATP may change the plan.
+
+. Start at home and express the photo phenotype.
+. Travel to the Solar Plant (S). Take two full shifts and one light shift.
+. On your first cycle, go to the Golgi Boutique (G) and synthesize a
+  Contractile Vacuole.
+. Visit the Diner (F) for Premium Nutrient Broth when you can afford it.
+  Leave enough ATP to get home (H) and end the cycle with Space.
+. Respond to encounters and repeat the shifts, food and rest. Aim for
+  three steady cycles and 55% size. Check your progress with F1.
+
 == Multiplayer
 
 [source,bash]

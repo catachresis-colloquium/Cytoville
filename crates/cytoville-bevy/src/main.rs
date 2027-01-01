@@ -1499,6 +1499,16 @@ fn render(
                         }
                     });
                 root.spawn(text("Finish encounters before travelling. At home, every 4 unused ATP clears 1 stress at cycle end, up to 20. Aim for 70% nutrition to grow faster. Space ends your cycle.", 16., ui_ink));
+                if g.scenario_id == "fresh-daughter" && a.specimen == "euglena" && g.status == "playing" {
+                    let tip = if !a.done.iter().any(|id| id == "job") {
+                        "Try the photo phenotype at home. At the Solar Plant (S), full shifts earn biomass and feed Euglena. Save ATP for the trip home."
+                    } else if !a.done.iter().any(|id| id == "vac") {
+                        "Take your earnings to the Golgi Boutique (G) and synthesize a Contractile Vacuole. It relieves stress every cycle."
+                    } else {
+                        "Visit the Diner (F) for Premium Nutrient Broth, then return home (H). Keep stress at 35% or below and nutrition at 50% or above for three cycles."
+                    };
+                    root.spawn(text(format!("EUGLENA  /  {tip}"), 17., ui_mint));
+                }
                 root.spawn(text("YOUR OBJECTIVES", 18., ui_mint));
                 for q in &scenario.quests {
                     let done = a.done.contains(&q.id);
