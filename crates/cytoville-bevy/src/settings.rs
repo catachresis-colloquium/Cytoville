@@ -1076,7 +1076,7 @@ mod tests {
         )
         .unwrap();
         let session = Session {
-            runtime,
+            runtime: runtime.into(),
             network: None,
             local: crate::local::Queue::default(),
             menu: true,
@@ -1095,6 +1095,7 @@ mod tests {
             smoke_until: None,
             name_edit: None,
             inspect: false,
+            guide: false,
         };
         let mut app = App::new();
         app.insert_resource(settings)
