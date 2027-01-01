@@ -134,6 +134,7 @@ fn button(action: Click, enabled: bool) -> impl Bundle {
         Node {
             padding: UiRect::axes(Val::Px(12.0), Val::Px(9.0)),
             border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(7.0)),
             flex_shrink: 0.0,
             ..default()
         },
@@ -1341,6 +1342,11 @@ fn render(
                 ));
             }
             if s.menu {
+                let choice_bg = |selected: bool| BackgroundColor(if selected {
+                    Color::srgb(0.08, 0.29, 0.28)
+                } else {
+                    ui_panel
+                });
                 root.spawn(text(
                     concat!("Life in the biofilm  ·  ", env!("CARGO_PKG_VERSION")),
                     23.0,
@@ -1363,6 +1369,7 @@ fn render(
                         let mark = if s.specimen == i { "● " } else { "" };
                         let label = format!("{mark}{}", c.specimens[id].name);
                         row.spawn(button(Click::Specimen(i), true))
+                            .insert(choice_bg(s.specimen == i))
                             .with_child(text(label, 17.0, ui_ink));
                     }
                 });
@@ -1389,6 +1396,7 @@ fn render(
                                 let label = format!("{mark}{} · {cycles} cycles", sc.name);
                                 choices
                                     .spawn(button(Click::Scenario(i), true))
+                                    .insert(choice_bg(s.scenario == i))
                                     .with_child(text(label, 18.0, ui_ink));
                             }
                             choices
@@ -1404,6 +1412,7 @@ fn render(
                                         let mark = if s.difficulty == i { "● " } else { "" };
                                         let label = format!("{mark}{name}");
                                         row.spawn(button(Click::Difficulty(i), true))
+                                            .insert(choice_bg(s.difficulty == i))
                                             .with_child(text(label, 16.0, ui_ink));
                                     }
                                 });
@@ -1416,7 +1425,8 @@ fn render(
                                 })
                                 .with_children(|row| {
                                     row.spawn(button(Click::Start, true))
-                                        .with_child(text("Begin life →", 22.0, ui_mint));
+                                        .insert(BackgroundColor(ui_mint))
+                                        .with_child(text("Begin life →", 22.0, BG));
                                     row.spawn(button(Click::Continue, true))
                                         .with_child(text("Continue · F9", 20.0, ui_ink));
                                 });
@@ -1435,18 +1445,45 @@ fn render(
                         ))
                         .with_children(|preview| {
                             preview.spawn(text(sp.name.clone(), 23.0, ui_mint));
-                            preview.spawn((
-                                Pickable::IGNORE,
-                                CellPulse,
-                                UiTransform::default(),
-                                ImageNode::new(portrait.clone()),
-                                Node {
-                                    width: Val::Px(180.0),
-                                    height: Val::Px(180.0),
-                                    flex_shrink: 0.0,
-                                    ..default()
-                                },
-                            ));
+                            preview.spawn(Node {
+                                width: Val::Px(180.), height: Val::Px(180.),
+                                align_items: AlignItems::Center, justify_content: JustifyContent::Center,
+                                flex_shrink: 0., ..default()
+                            }).with_children(|lens| {
+                                if !settings.preferences.high_contrast {
+                                    for (diameter, fill) in [(178., BG), (164., Color::srgb(0.035, 0.15, 0.17))] {
+                                        lens.spawn((
+                                            Pickable::IGNORE,
+                                            Node {
+                                                position_type: PositionType::Absolute,
+                                                width: Val::Px(diameter), height: Val::Px(diameter),
+                                                border_radius: BorderRadius::MAX, border: UiRect::all(Val::Px(1.)),
+                                                ..default()
+                                            },
+                                            BorderColor::all(Color::srgb(0.17, 0.44, 0.42)),
+                                            BackgroundColor(fill),
+                                        ));
+                                    }
+                                    for i in 0..32 {
+                                        let angle = i as f32 * std::f32::consts::TAU / 32.;
+                                        let size = if i % 4 == 0 { 4. } else { 2. };
+                                        lens.spawn((
+                                            Pickable::IGNORE,
+                                            Node { position_type: PositionType::Absolute,
+                                                left: Val::Px(90. + 85. * angle.cos() - size * 0.5),
+                                                top: Val::Px(90. + 85. * angle.sin() - size * 0.5),
+                                                width: Val::Px(size), height: Val::Px(size),
+                                                border_radius: BorderRadius::MAX, ..default() },
+                                            BackgroundColor(Color::srgb(0.26, 0.69, 0.63)),
+                                        ));
+                                    }
+                                }
+                                lens.spawn((
+                                    Pickable::IGNORE, CellPulse, UiTransform::default(),
+                                    ImageNode::new(portrait.clone()),
+                                    Node { width: Val::Px(180.), height: Val::Px(180.), flex_shrink: 0., ..default() },
+                                ));
+                            });
                             preview.spawn(text("YOUR CELL · AT THE START OF LIFE", 13.0, ui_mint));
                             let organelles = sp
                                 .start_organelles
@@ -1597,7 +1634,9 @@ fn render(
                     let map_bg = city_image.clone().expect("playing city");
                     map.spawn((
                         Pickable::IGNORE,
-                        ImageNode::new(map_bg),
+                        // District artwork, hit targets, name plates and markers must
+                        // share the same normalized map even on a short or wide window.
+                        ImageNode::new(map_bg).with_mode(NodeImageMode::Stretch),
                         Node {
                             position_type: PositionType::Absolute,
                             width: Val::Percent(100.0),
@@ -2015,7 +2054,9 @@ type ButtonFeedbackQuery<'w, 's> = Query<
 
 fn button_feedback(mut buttons: ButtonFeedbackQuery) {
     for (enabled, pressed, hovered, landmark, mut border) in &mut buttons {
-        let color = BorderColor::all(if !enabled.0 {
+        let color = BorderColor::all(if landmark && !enabled.0 {
+            Color::NONE
+        } else if !enabled.0 {
             PANEL
         } else if pressed {
             MINT

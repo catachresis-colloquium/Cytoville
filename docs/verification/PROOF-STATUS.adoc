@@ -106,5 +106,10 @@ any jobs in run 53211497342. The candidate pins the shared workflow at
 `6cbb4bd008060ddca613ef6d32ed921e6295793b` on the upstream main history.
 The caller still selects `cytoville-budget`, Creusot 0.14.0, nightly-2026-08-03
 and hollow-proof enforcement. The lock records the checkout and cache actions
-used by that revision. A new positive and negative control, production
-verification and acceptance verdict are required for this revision.
+used by that revision.
+
+https://github.com/catachresis-colloquium/Cytoville/actions/runs/53212824153[Run 53212824153]
+passed at `ec23cb8c7de09dec0cbfba81eb980169ac014662`. Both controls passed,
+the selected production crate proved three verification files and both
+verdict and acceptance succeeded. That receipt does not cover the Bevy
+worker, graphics, Verus or the native boundary. Check each new revision.
