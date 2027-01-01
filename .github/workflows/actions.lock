@@ -14,7 +14,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'github/codeql-action@v4.39.1'
     '.github/workflows/creusot-budget.yml':
-        - 'hyperpolymath/proven-cicd-and-workflows@d415d8b92d7a2edeab64f0d816ff9ad12cad4392'
+        - 'hyperpolymath/proven-cicd-and-workflows@6cbb4bd008060ddca613ef6d32ed921e6295793b'
     '.github/workflows/dependabot-automerge.yml':
         - 'dependabot/fetch-metadata@v3.1.0'
     '.github/workflows/docker-build.yml':
@@ -130,11 +130,6 @@ dependencies:
         commit: 'sha1-0c5077e51419868618aeaa5fe8019c62421857d6'
         owner_id: 108928776
         repo_id: 512644635
-    'dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f':
-        ref: 'master'
-        commit: 'sha1-e2a55d2ffb04f378e9626c28d38b36d230d1e12f'
-        owner_id: 1940490
-        repo_id: 260749683
     'github/codeql-action@9b3254085494b55a0f7c4c2b3d2d52cc712ce370':
         ref: 'v4.39.1'
         commit: 'sha1-9b3254085494b55a0f7c4c2b3d2d52cc712ce370'
@@ -239,14 +234,14 @@ dependencies:
         commit: 'sha1-32491538473d282b03c60123adbd44def9677079'
         owner_id: 75048950
         repo_id: 623796603
-    'hyperpolymath/proven-cicd-and-workflows@d415d8b92d7a2edeab64f0d816ff9ad12cad4392':
-        ref: 'backport/cytoville-canonical-repository-20261116'
-        commit: 'sha1-d415d8b92d7a2edeab64f0d816ff9ad12cad4392'
+    'hyperpolymath/proven-cicd-and-workflows@6cbb4bd008060ddca613ef6d32ed921e6295793b':
+        ref: 'main'
+        commit: 'sha1-6cbb4bd008060ddca613ef6d32ed921e6295793b'
         owner_id: 6759885
         repo_id: 1326697643
         uses:
+            - 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
             - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
-            - 'dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f'
     'hyperpolymath/smtp-notify-action@v0.5.1':
         ref: 'v0.5.1'
         commit: 'sha1-e384daf6167a7a7567642d6a62060106244d2413'

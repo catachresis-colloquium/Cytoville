@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   budget:
-    uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/creusot-gate.yml@d415d8b92d7a2edeab64f0d816ff9ad12cad4392
+    uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/creusot-gate.yml@6cbb4bd008060ddca613ef6d32ed921e6295793b
     with:
       working_directory: crates/cytoville-budget
       creusot_version: "0.14.0"
