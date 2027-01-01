@@ -53,7 +53,7 @@ launch() {
   sleep 2
 }
 stop_game() {
-  if [[ $coverage_mode == 1 ]]; then
+  if [[ $coverage_mode == 1 || ${1:-} == profile ]]; then
     # Bound the wait independently of the application's own timer.
     for _ in $(seq 1 120); do
       kill -0 "$game_pid" 2>/dev/null || break
@@ -64,6 +64,10 @@ stop_game() {
       return 1
     fi
     wait "$game_pid" # A crash or nonzero exit fails acceptance.
+    if [[ $coverage_mode == 0 ]]; then
+      game_pid=""
+      return 0
+    fi
     local pattern=${LLVM_PROFILE_FILE//%p/$game_pid} profile found=0
     [[ $LLVM_PROFILE_FILE == *%p* ]] || { echo 'FAIL: profile lacks process identity' >&2; return 1; }
     # show-env uses nextest-style merge pools, e.g. %2m, as well as plain %m.
@@ -299,5 +303,79 @@ wait_for 'compact university illustration accepts a click' jq -e \
   '.game.actors[0].location == "university"' "$scratch/configured.json"
 shot 21-compact-university
 stop_game
-printf '%s\n' 'PASS: real Bevy input, offline save/reload, guide, loss and replay, native rival, loopback TLS command and resume, all settings tabs, presentation persistence and configured baseline rival.' \
+
+# Play the winning route in fresh_daughter_can_be_won_after_resuming_a_save
+# with real window input. Only the initial preferences are supplied. Every
+# checkpoint comes from the client, including the one restored mid-game.
+save="$scratch/victory.json"
+printf '%s\n' '{"difficulty":0,"rival":{"inject_weevil":true,"capability":0}}' > "$scratch/preferences.json"
+smoke_seconds=120
+launch --play --save "$save" --profile "$scratch/victory-profile.json"
+key F5
+wait_for 'fresh native-rival game' state \
+  '.game.turn == 1 and .game.difficulty == "gentle" and .game.actors[0].specimen == "euglena" and .rival_settings.inject_weevil and .rival_settings.capability == 0'
+move_cell() {
+  local previous
+  if ! state '.game.status == "playing"' >/dev/null; then return 0; fi
+  previous="$(jq .game.revision "$save")"
+  key "$1"
+  wait_for "checkpoint after $2 (key $1, revision $previous)" state ".game.revision > $previous"
+}
+resolve_encounter() {
+  # First unlocked choice for Euglena on this route. The vacuole handles
+  # osmotic shifts, but the grazer cannot be outrun at starting motility.
+  case "$(jq -r .game.pendingEvent "$save")" in
+    null) ;;
+    grazer) move_cell 3 hide ;;
+    anoxicpocket) move_cell 2 respire ;;
+    *) move_cell 1 encounter ;;
+  esac
+}
+for cycle in $(seq 1 18); do
+  if ! state '.game.status == "playing"' >/dev/null; then break; fi
+  state ".game.turn == $cycle" >/dev/null
+  if [[ $cycle == 3 ]]; then
+    cp "$save" "$scratch/cycle-three.json"
+    key F1
+    shot 22-euglena-guide
+    key F1
+  fi
+  resolve_encounter
+  if [[ $cycle == 1 ]]; then move_cell 3 'photo phenotype'; fi
+  move_cell s 'solar plant'
+  if [[ $cycle == 3 ]]; then
+    # Rewind a real move. F5 must reserialize the restored runtime exactly.
+    mv "$scratch/cycle-three.json" "$save"
+    before="$(jq -c . "$save")"
+    key F9
+    mv "$save" "$scratch/loaded.json"
+    key F5
+    wait_for 'restored cycle three' test -s "$save"
+    [[ "$(jq -c . "$save")" == "$before" ]] || { echo 'FAIL: victory route reload diverged'; exit 1; }
+    resolve_encounter
+    move_cell s 'solar plant after resume'
+  fi
+  move_cell 1 'first shift'
+  move_cell 1 'second shift'
+  move_cell 2 'light shift'
+  if [[ $cycle == 1 ]]; then
+    move_cell g boutique
+    key Right
+    move_cell 4 'contractile vacuole'
+    state '.game.actors[0].organelles | index("vacuole") != null' >/dev/null
+  fi
+  move_cell f diner
+  if state '.game.actors[0].nutrition < 100 and .game.actors[0].biomass >= (42 * .content.WEATHER[.game.weather].dinerMult | round) and .game.actors[0].atp >= 5' >/dev/null; then
+    move_cell 3 broth
+  fi
+  move_cell h home
+  move_cell space 'end cycle'
+done
+state '.game.status == "won" and .game.winner == 0 and .ai_tick > 0 and (.game.actors[0].done | length) == 4' >/dev/null
+shot 23-victory
+stop_game profile
+jq -e '.local_submit_ms.count > 0 and .local_completion_wait_ms.count > 0 and .frame_interval_ms.count > 0 and .local_shutdown_drain_ms.count == 1' "$scratch/victory-profile.json" >/dev/null
+cp "$scratch/victory-profile.json" "$out/victory-profile.json"
+jq -c '{turn: .game.turn, winner: .game.winner, goals: .game.actors[0].done, native_ticks: .ai_tick}' "$save" > "$out/victory.json"
+printf '%s\n' 'PASS: real Bevy input, offline save/reload, guide, loss and replay, resumed victory, native rival, loopback TLS command and resume, all settings tabs, presentation persistence and configured baseline rival.' \
   'Scope: 1440x960 X11 journey plus 1280x720 layout screenshots; not a frame-rate, art-quality or accessibility certification.' | tee "$out/receipt.txt"
