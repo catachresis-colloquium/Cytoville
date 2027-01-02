@@ -53,7 +53,7 @@ fi
 # bun the validator reports the skip and --strict fails, as it should.
 COORD_DIR="$STANDARDS_DIR/2-protocols/k9-coordination/tools/validate"
 if [ -f "$COORD_DIR/validate.js" ] && [ ! -d "$COORD_DIR/node_modules/apg-js" ] && command -v bun >/dev/null 2>&1; then
-    (cd "$COORD_DIR" && bun install --frozen-lockfile >/dev/null 2>&1) || \
+    (cd "$COORD_DIR" && bun install --frozen-lockfile) || \
         echo "::notice::K9: coordination validator dependencies did not install; coordination files will report as skipped"
 fi
 
