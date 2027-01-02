@@ -42,8 +42,8 @@ jobs:
           git init -q "$RUNNER_TEMP/standards"
           git -C "$RUNNER_TEMP/standards" remote add origin https://github.com/metadatastician/standards.git
           git -C "$RUNNER_TEMP/standards" config core.sparseCheckout true
-          printf '1-formats/deed/\n1-formats/k9/\n' > "$RUNNER_TEMP/standards/.git/info/sparse-checkout"
-          git -C "$RUNNER_TEMP/standards" fetch -q --depth 1 origin e064539116c2dcfdf282a4749dbd58c69961c7e6
+          printf '1-formats/deed/\n1-formats/k9/\n2-protocols/k9-coordination/\n' > "$RUNNER_TEMP/standards/.git/info/sparse-checkout"
+          git -C "$RUNNER_TEMP/standards" fetch -q --depth 1 origin a20ee7ea2ad50180f0e40a10d9269635065398f2
           git -C "$RUNNER_TEMP/standards" checkout -q FETCH_HEAD
 
       - name: Set up Bun
