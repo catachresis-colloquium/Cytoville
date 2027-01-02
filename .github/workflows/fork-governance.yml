@@ -186,6 +186,8 @@ jobs:
             echo "::error::nickel is required for K9 layer L2 validation"
             exit 1
           fi
+          ls "$RUNNER_TEMP/standards-k9/2-protocols/k9-coordination/tools/validate"
+          (cd "$RUNNER_TEMP/standards-k9/2-protocols/k9-coordination/tools/validate" && bun install --frozen-lockfile)
           STANDARDS_DIR="$RUNNER_TEMP/standards-k9" bash .github/hooks/validate-k9.sh
 
   # Fleet report-backs: the evidence behind each gitbot-fleet row of the verdict
