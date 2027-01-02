@@ -46,6 +46,17 @@ if ! command -v nickel >/dev/null 2>&1; then
     LAYER=L1
 fi
 
+# Coordination-dialect files (coordination.k9) are checked by the validator
+# itself (K9-E007) only when its coordination validator is installed: bun
+# plus `bun install --frozen-lockfile` in that directory. Install it here so
+# a routed file is actually checked, never waved through as a pass. Without
+# bun the validator reports the skip and --strict fails, as it should.
+COORD_DIR="$STANDARDS_DIR/2-protocols/k9-coordination/tools/validate"
+if [ -f "$COORD_DIR/validate.js" ] && [ ! -d "$COORD_DIR/node_modules/apg-js" ] && command -v bun >/dev/null 2>&1; then
+    (cd "$COORD_DIR" && bun install --frozen-lockfile >/dev/null 2>&1) || \
+        echo "::notice::K9: coordination validator dependencies did not install; coordination files will report as skipped"
+fi
+
 cd "$REPO"
 mapfile -t files < <(git ls-files -- '*.k9.ncl' '*.k9' '*.k9.lock' | sort)
 if [ "${#files[@]}" -eq 0 ]; then
