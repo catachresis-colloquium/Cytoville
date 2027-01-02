@@ -87,9 +87,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: metadatastician/standards
-          ref: e064539116c2dcfdf282a4749dbd58c69961c7e6
+          ref: a20ee7ea2ad50180f0e40a10d9269635065398f2
           path: .standards-k9
-          sparse-checkout: 1-formats/k9
+          sparse-checkout: |
+            1-formats/k9
+            2-protocols/k9-coordination
           sparse-checkout-cone-mode: true
           persist-credentials: false
       - name: Install sha256-verified Nickel CLI
